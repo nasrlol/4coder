@@ -697,14 +697,19 @@ CUSTOM_DOC("Default command for responding to a startup event")
  b32 canceled = false;
 
  Lex_State_Cpp state = {};
- lex_full_input_cpp_init(&state, contents);
- // NOTE(nasr): the Odin lexer runs in one pass (no incremental breaks)
+ Nasr_Odin_Lex_State odin_state = {};
  if (is_odin){
- list = nasr_lex_odin(scratch, contents);
+ nasr_lex_odin_init(&odin_state, contents, true);
  }
- else for (;;){
+ else{
+ lex_full_input_cpp_init(&state, contents);
+ }
+ for (;;){
  ProfileBlock(app, "async lex block");
- if (lex_full_input_cpp_breaks(scratch, &list, &state, limit_factor)){
+ b32 done = is_odin ?
+  nasr_lex_odin_breaks(scratch, &list, &odin_state, limit_factor) :
+  lex_full_input_cpp_breaks(scratch, &list, &state, limit_factor);
+ if (done){
  break;
  }
  if (async_check_canceled(actx)){
@@ -1008,7 +1013,7 @@ CUSTOM_DOC("Default command for responding to a startup event")
  String_Const_u8 partial_text = push_buffer_range(app, scratch, buffer_id, relex_range);
 
  Token_List relex_list = nasr_buffer_is_odin(app, buffer_id) ?
- nasr_lex_odin(scratch, partial_text) : lex_full_input_cpp(scratch, partial_text);
+ nasr_lex_odin(scratch, partial_text, relex_range.first == 0) : lex_full_input_cpp(scratch, partial_text);
  if (relex_range.one_past_last < buffer_get_size(app, buffer_id)){
  token_drop_eof(&relex_list);
  }
