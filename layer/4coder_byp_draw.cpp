@@ -178,8 +178,15 @@ nasr_draw_file_bar(Application_Links *app, View_ID view_id, Buffer_ID buffer, Fa
   if (pass == 0 && function_name.size > 0){
    push_fancy_stringf(scratch, &right, func_color, "[%.*s]  ", string_expand(function_name));
   }
-  push_fancy_stringf(scratch, &right, base_color, "L%lld C%lld  %.*s  %.*s",
-                     cursor.line, cursor.col, string_expand(percent), string_expand(eol));
+  if (def_get_config_b32(vars_save_string_lit("nasr_disable_line_total"))){
+   push_fancy_stringf(scratch, &right, base_color, "L%lld C%lld  %.*s  %.*s",
+                      cursor.line, cursor.col, string_expand(percent), string_expand(eol));
+  }
+  else{
+   push_fancy_stringf(scratch, &right, base_color, "L%lld/%lld C%lld  %.*s  %.*s",
+                      cursor.line, buffer_get_line_count(app, buffer), cursor.col,
+                      string_expand(percent), string_expand(eol));
+  }
   // NOTE(nasr): drop the function name first when the view is too narrow
   f32 right_wid = get_fancy_line_width(app, face_id, &right);
   if (x + left_wid + 2.f*char_wid + right_wid <= bar.x1 - 8.f){ break; }
@@ -763,6 +770,36 @@ nasr_draw_file_bar(Application_Links *app, View_ID view_id, Buffer_ID buffer, Fa
  draw_set_clip(app, prev_clip);
  }
 
+// NOTE(nasr): the *compilation* error markers in buffer (none when use_error_highlight is off),
+// so annotations can stay off lines that already show an error message
+function Marker*
+byp_compile_error_markers(Application_Links *app, Arena *arena, Buffer_ID buffer, i32 *out_count){
+ *out_count = 0;
+ Buffer_ID comp_buffer = get_buffer_by_name(app, string_u8_litexpr("*compilation*"), Access_Always);
+ if(!comp_buffer || !def_get_config_b32(vars_save_string_lit("use_error_highlight"))){ return 0; }
+
+ Managed_Scope scopes[2];
+ scopes[0] = buffer_get_managed_scope(app, comp_buffer);
+ scopes[1] = buffer_get_managed_scope(app, buffer);
+ Managed_Scope scope = get_managed_scope_with_multiple_dependencies(app, scopes, 2);
+ Managed_Object *markers_object = scope_attachment(app, scope, sticky_jump_marker_handle, Managed_Object);
+ if(markers_object == 0){ return 0; }
+
+ i32 count = managed_object_get_item_count(app, *markers_object);
+ Marker *markers = push_array(arena, Marker, count);
+ managed_object_load_data(app, *markers_object, 0, count, markers);
+ *out_count = count;
+ return markers;
+}
+
+function b32
+byp_line_has_compile_error(Application_Links *app, Buffer_ID buffer, Marker *markers, i32 count, i64 line){
+ for(i32 i = 0; i < count; i += 1){
+  if(get_line_number_from_pos(app, buffer, markers[i].pos) == line){ return true; }
+ }
+ return false;
+}
+
  function void
  draw_scope_range(Application_Links *app, View_ID view, Buffer_ID buffer, Text_Layout_ID text_layout_id, Range_i64 range, f32 x_off, f32 wid, FColor color){
  range.max -= 1;
@@ -830,22 +867,7 @@ nasr_draw_file_bar(Application_Links *app, View_ID view_id, Buffer_ID buffer, Fa
  draw_set_clip(app, prev_clip);
 
  i32 count = 0;
- Marker *markers = NULL;
- Buffer_ID comp_buffer = get_buffer_by_name(app, string_u8_litexpr("*compilation*"), Access_Always);
- b32 use_error_highlight = def_get_config_b32(vars_save_string_lit("use_error_highlight"));
- if (use_error_highlight && comp_buffer){
- Managed_Scope scopes[2];
- scopes[0] = buffer_get_managed_scope(app, comp_buffer);
- scopes[1] = buffer_get_managed_scope(app, buffer);
- Managed_Scope scope = get_managed_scope_with_multiple_dependencies(app, scopes, 2);
- Managed_Object *markers_object = scope_attachment(app, scope, sticky_jump_marker_handle, Managed_Object);
-
- if (markers_object){
- count = managed_object_get_item_count(app, *markers_object);
- markers = push_array(scratch, Marker, count);
- managed_object_load_data(app, *markers_object, 0, count, markers);
- }
- }
+ Marker *markers = byp_compile_error_markers(app, scratch, buffer, &count);
 
 
  /// Basically just fleury end brace annotations
@@ -856,15 +878,7 @@ nasr_draw_file_bar(Application_Links *app, View_ID view_id, Buffer_ID buffer, Fa
  i64 end_line_num   = get_line_number_from_pos(app, buffer, range.end);
  if(start_line_num == end_line_num || range.end >= visible_range.end){ continue; }
 
- b32 has_compile_error = false;
- for(i32 j = 0; j < count; j += 1){
- i64 line_error = get_line_number_from_pos(app, buffer, markers[j].pos);
- if(line_error == end_line_num){
- has_compile_error = true;
- break;
- }
- }
- if(has_compile_error){ continue; }
+ if(byp_line_has_compile_error(app, buffer, markers, count, end_line_num)){ continue; }
 
  Token *start_token = 0;
  Token_Iterator_Array it = token_iterator_pos(0, &token_array, range.start-1);
@@ -972,21 +986,70 @@ nasr_draw_file_bar(Application_Links *app, View_ID view_id, Buffer_ID buffer, Fa
  }
  }
 
+// NOTE(nasr): preprocessor annotations. next to each #else / #elif / #endif, the line of the #if
+// it belongs to, styled like the closing-brace annotations. Lines that already carry a comment
+// (`#endif // FOO`) or a compile error are left alone.
+function void
+nasr_draw_pp_annotations(Application_Links *app, Buffer_ID buffer, Text_Layout_ID text_layout_id, Token_Array *array){
+ if(def_get_config_b32(vars_save_string_lit("nasr_disable_pp_annotations"))){ return; }
+ switch(nasr_buffer_language(app, buffer)){
+  case NasrLang_C: case NasrLang_Cpp: case NasrLang_CHeader: case NasrLang_Glsl: case NasrLang_Hlsl: break;
+  default: return;
+ }
+ ProfileScope(app, "[nasr] PP Annotations");
+
+ Byp_If0_Cache *links = byp_pp_links(app, buffer, array);
+ if(links->count == 0){ return; }
+
+ Scratch_Block scratch(app);
+ Range_i64 visible_range = text_layout_get_visible_range(app, text_layout_id);
+ i32 marker_count = 0;
+ Marker *markers = byp_compile_error_markers(app, scratch, buffer, &marker_count);
+
+ // links are in directive order: binary search for the first one on screen
+ i32 lo = 0, hi = links->count;
+ while(lo < hi){
+  i32 mid = (lo + hi)/2;
+  if(links->ranges[mid].max < visible_range.first){ lo = mid + 1; }
+  else{ hi = mid; }
+ }
+
+ for(i32 i = lo; i < links->count; i += 1){
+  Temp_Memory_Block temp(scratch);
+  i64 opener_pos    = links->ranges[i].min;
+  i64 directive_pos = links->ranges[i].max;
+  if(directive_pos >= visible_range.one_past_last){ break; }
+
+  i64 line = get_line_number_from_pos(app, buffer, directive_pos);
+  if(byp_line_has_compile_error(app, buffer, markers, marker_count, line)){ continue; }
+
+  i64 line_end = get_line_end_pos(app, buffer, line);
+  b32 has_comment = false;
+  for(i64 t = token_index_from_pos(array, directive_pos); t < array->count; t += 1){
+   Token *token = array->tokens + t;
+   if(token->pos >= line_end){ break; }
+   if(token->kind == TokenBaseKind_Comment){ has_comment = true; break; }
+  }
+  if(has_comment){ continue; }
+
+  i64 opener_line = get_line_number_from_pos(app, buffer, opener_pos);
+  String_Const_u8 text = string_skip_chop_whitespace(push_buffer_line(app, scratch, buffer, opener_line));
+  if(text.size == 0){ continue; }
+
+  Rect_f32 last_char_rect = text_layout_character_on_screen(app, text_layout_id, line_end - 1);
+  Vec2_f32 string_pos = V2f32(last_char_rect.x1, last_char_rect.y0) + V2f32(2, 4);
+  draw_string(app, byp_small_italic_face, text, string_pos, fcolor_id(defcolor_ghost_character));
+ }
+}
+
  function void
  byp_draw_compile_errors(Application_Links *app, Buffer_ID buffer, Text_Layout_ID text_layout_id, Buffer_ID comp_buffer){
  Scratch_Block scratch(app);
  Range_i64 visible_range = text_layout_get_visible_range(app, text_layout_id);
  ARGB_Color cl_error = fcolor_resolve(fcolor_id(defcolor_highlight_junk));
 
- Managed_Scope scopes[2];
- scopes[0] = buffer_get_managed_scope(app, comp_buffer);
- scopes[1] = buffer_get_managed_scope(app, buffer);
- Managed_Scope scope = get_managed_scope_with_multiple_dependencies(app, scopes, 2);
- Managed_Object *markers_object = scope_attachment(app, scope, sticky_jump_marker_handle, Managed_Object);
-
- i32 count = managed_object_get_item_count(app, *markers_object);
- Marker *markers = push_array(scratch, Marker, count);
- managed_object_load_data(app, *markers_object, 0, count, markers);
+ i32 count = 0;
+ Marker *markers = byp_compile_error_markers(app, scratch, buffer, &count);
 
  for (i32 i = 0; i < count; i += 1){
  i64 line_number = get_line_number_from_pos(app, buffer, markers[i].pos);
@@ -1285,6 +1348,9 @@ nasr_draw_file_bar(Application_Links *app, View_ID view_id, Buffer_ID buffer, Fa
  }
 
  byp_draw_scope_brackets(app, view_id, buffer, text_layout_id, rect, cursor_pos);
+ if(token_array.tokens != 0){
+ nasr_draw_pp_annotations(app, buffer, text_layout_id, &token_array);
+ }
 
  b64 show_whitespace = false;
  view_get_setting(app, view_id, ViewSetting_ShowWhitespace, &show_whitespace);
@@ -1318,6 +1384,18 @@ nasr_draw_file_bar(Application_Links *app, View_ID view_id, Buffer_ID buffer, Fa
  }else{
  vim_draw_cursor(app, view_id, is_active_view, buffer, text_layout_id, cursor_roundness, mark_thickness, frame_info);
  }
+ // NOTE(nasr): selection bar + off-screen mark annotation, visual mode only: in normal mode
+ // the mark is just wherever the last selection started
+ if(is_active_view && vim_state.mode == VIM_Visual &&
+    get_line_number_from_pos(app, buffer, view_get_cursor_pos(app, view_id)) !=
+    get_line_number_from_pos(app, buffer, view_get_mark_pos(app, view_id))){
+  if(!def_get_config_b32(vars_save_string_lit("nasr_disable_selection_bar"))){
+   F4_HighlightCursorMarkRange(app, view_id, text_layout_id, rect);
+  }
+  if(!def_get_config_b32(vars_save_string_lit("nasr_disable_mark_annotation"))){
+   F4_RenderMarkAnnotation(app, view_id, buffer, text_layout_id, rect, byp_small_italic_face);
+  }
+ }
  break;
  case FCoderMode_NotepadLike:
  draw_notepad_style_cursor_highlight(app, view_id, buffer, text_layout_id, cursor_roundness); break;
@@ -1325,6 +1403,7 @@ nasr_draw_file_bar(Application_Links *app, View_ID view_id, Buffer_ID buffer, Fa
 
  paint_fade_ranges(app, text_layout_id, buffer);
  draw_text_layout_default(app, text_layout_id);
+ nasr_draw_jump_labels(app, view_id, text_layout_id, face_id);
 
  vim_draw_after_text(app, view_id, is_active_view, buffer, text_layout_id, cursor_roundness, mark_thickness, frame_info);
  if(is_active_view){

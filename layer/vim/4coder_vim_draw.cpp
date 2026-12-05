@@ -635,27 +635,25 @@ internal int BitOffset(u32 value) {
  }
  }
 
+ // NOTE(nasr): selection bar. a thin bar down the left edge of the text region spanning the
+ // cursor..mark lines. uses the interpolated rects so it follows the cursor trail; an
+ // off-screen end runs to the edge of the region.
  static void
- F4_HighlightCursorMarkRange(Application_Links *app, View_ID view_id)
+ F4_HighlightCursorMarkRange(Application_Links *app, View_ID view_id, Text_Layout_ID text_layout_id, Rect_f32 region)
  {
- Rect_f32 view_rect = view_get_screen_rect(app, view_id);
- Rect_f32 clip = draw_set_clip(app, view_rect);
+ Rect_f32 clip = draw_set_clip(app, region);
+ draw_set_clip(app, rect_intersect(region, clip));
 
- f32 lower_bound_y;
- f32 upper_bound_y;
+ i64 cursor_pos = view_get_cursor_pos(app, view_id);
+ i64 mark_pos   = view_get_mark_pos(app, view_id);
+ Range_i64 visible = text_layout_get_visible_range(app, text_layout_id);
 
- if(global_last_cursor_rect.y0 < global_last_mark_rect.y0)
- {
- lower_bound_y = global_last_cursor_rect.y0;
- upper_bound_y = global_last_mark_rect.y1;
- }
- else
- {
- lower_bound_y = global_last_mark_rect.y0;
- upper_bound_y = global_last_cursor_rect.y1;
- }
+ f32 y0 = Min(global_last_cursor_rect.y0, global_last_mark_rect.y0);
+ f32 y1 = Max(global_last_cursor_rect.y1, global_last_mark_rect.y1);
+ if(Min(cursor_pos, mark_pos) < visible.first){ y0 = region.y0; }
+ if(Max(cursor_pos, mark_pos) >= visible.one_past_last){ y1 = region.y1; }
 
- draw_rectangle(app, Rf32(view_rect.x0, lower_bound_y, view_rect.x0 + 4, upper_bound_y), 3.f,
+ draw_rectangle(app, Rf32(region.x0, y0, region.x0 + 4.f, y1), 3.f,
  fcolor_resolve(fcolor_change_alpha(fcolor_id(defcolor_comment), 0.5f)));
  draw_set_clip(app, clip);
  }
@@ -663,90 +661,44 @@ internal int BitOffset(u32 value) {
 
  //~ NOTE(rjf): Mark Annotation
 
- #if 0
+ // NOTE(nasr): when the selection starts off-screen, draw the mark's line rotated along the
+ // selection bar, between the view edge and the cursor, so you can see where it began.
  function void
- F4_RenderMarkAnnotation(Application_Links *app, Buffer_ID buffer, Text_Layout_ID text_layout_id,
- View_ID view_id, b32 is_active_view)
+ F4_RenderMarkAnnotation(Application_Links *app, View_ID view_id, Buffer_ID buffer,
+ Text_Layout_ID text_layout_id, Rect_f32 region, Face_ID face_id)
  {
- i64 pos = view_get_mark_pos(app, view_id);
-
- if(view_get_cursor_pos(app, view_id) > pos && is_active_view)
- {
- Scratch_Block scratch(app);
  ProfileScope(app, "[Fleury] Mark Annotation");
 
- Token_Array token_array = get_token_array_from_buffer(app, buffer);
- Face_ID face_id = global_small_code_face;
- Rect_f32 view_rect = view_get_screen_rect(app, view_id);
+ i64 mark_pos = view_get_mark_pos(app, view_id);
+ Range_i64 visible = text_layout_get_visible_range(app, text_layout_id);
+ b32 above = (mark_pos < visible.first);
+ b32 below = (mark_pos >= visible.one_past_last);
+ if(!above && !below){ return; }
 
- Token *start_token = 0;
+ Scratch_Block scratch(app);
+ i64 line = get_line_number_from_pos(app, buffer, mark_pos);
+ String_Const_u8 text = string_skip_chop_whitespace(push_buffer_line(app, scratch, buffer, line));
+ if(text.size == 0){ return; }
 
- if(token_array.tokens != 0)
- {
- Token_Iterator_Array it = token_iterator_pos(0, &token_array, pos);
+ Face_Metrics metrics = get_face_metrics(app, face_id);
+ f32 span0 = (above ? region.y0 : global_last_cursor_rect.y1);
+ f32 span1 = (above ? global_last_cursor_rect.y0 : region.y1);
+ if(span1 - span0 < 2.f*metrics.line_height){ return; }
 
- int max = 5;
- int count = 0;
+ // NOTE(nasr): with delta (0,1) the glyphs are rotated a quarter turn clockwise and their
+ // height extends to the left of the draw point, so the point sits one line height right of the bar
+ f32 text_len = get_string_advance(app, face_id, text);
+ Vec2_f32 p = {};
+ p.x = region.x0 + 6.f + metrics.line_height;
+ p.y = (above ? span0 + 4.f : Max(span0 + 4.f, span1 - 4.f - text_len));
 
- for(Token *token = 0; (token = token_it_read(&it)) != 0 && count < max;
- token_it_inc_non_whitespace(&it), ++count)
- {
- if(token->kind == TokenBaseKind_Comment ||
- token->kind == TokenBaseKind_Identifier ||
- token->kind == TokenBaseKind_Keyword)
- {
- start_token = token;
- break;
+ Rect_f32 text_clip = Rf32(region.x0, span0, p.x + 2.f, span1);
+ Rect_f32 clip = draw_set_clip(app, text_clip);
+ draw_set_clip(app, rect_intersect(text_clip, clip));
+ ARGB_Color color = fcolor_resolve(fcolor_change_alpha(fcolor_id(defcolor_comment), 0.5f));
+ draw_string_oriented(app, face_id, color, text, p, 0, V2f32(0.f, 1.f));
+ draw_set_clip(app, clip);
  }
- }
- }
-
- // NOTE(rjf): Draw.
- if(start_token)
- {
- String_Const_u8 start_line = push_buffer_line(app, scratch, buffer,
- get_line_number_from_pos(app, buffer, start_token->pos));
-
- u64 first_non_whitespace_offset = 0;
- for(u64 c = 0; c < start_line.size; ++c)
- {
- if(start_line.str[c] <= 32)
- {
- ++first_non_whitespace_offset;
- }
- else
- {
- break;
- }
- }
- start_line.str += first_non_whitespace_offset;
- start_line.size -= first_non_whitespace_offset;
-
- // NOTE(rjf): Special case to handle CRLF-newline files.
- if(start_line.str[start_line.size - 1] == 13)
- {
- start_line.size -= 1;
- }
-
- Vec2_f32 draw_pos =
- {
- view_rect.x0 + 30,
- global_cursor_rect.y0,
- };
-
- if(draw_pos.y < view_rect.y0)
- {
- draw_pos.y = view_rect.y0;
- }
-
- u32 color = finalize_color(defcolor_comment, 0);
- color &= 0x00ffffff;
- color |= 0x80000000;
- draw_string_oriented(app, face_id, color, start_line, draw_pos, 0, V2f32(0.f, 1.f));
- }
- }
- }
- #endif
 
 
 

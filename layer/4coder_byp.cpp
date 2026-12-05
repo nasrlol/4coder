@@ -62,6 +62,7 @@ void list_all_locations_of_selection(struct Application_Links *app);
 #include "4coder_byp_tabs.cpp"
 
 #include "4coder_nasr_member_complete.cpp"
+#include "4coder_nasr_jump.cpp"
 #include "4coder_byp_draw.cpp"
 
 #include "4coder_byp_bindings.cpp"

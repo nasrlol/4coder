@@ -29,6 +29,11 @@ scroll_duration_ms                        = 100;
 startup_compilation_panel                 = true;
 use_stock_cursor                          = false;
 byp_disable_pos_context                   = false;
+nasr_disable_selection_bar                = false; // visual mode: bar down the left edge spanning cursor..mark
+nasr_disable_mark_annotation              = false; // visual mode: off-screen mark's line drawn along the bar
+nasr_disable_pp_annotations               = false; // #if line shown next to #else / #elif / #endif
+nasr_disable_jump_labels                  = false; // s + 2 chars / Leader j jump labels
+nasr_disable_line_total                   = false; // mode line shows L12/840 instead of L12
 
 enable_code_wrapping                      = true;
 

@@ -90,6 +90,10 @@ byp_vim_bindings(Application_Links *app){
     VimBind(N|MAP, nasr_goto,                                    SUB_G, KeyCode_D);
     VimBind(N|MAP, nasr_vim_modal_r,                             KeyCode_R);
 
+    //- jump labels, see 4coder_nasr_jump.cpp
+    VimBind(N|V|MAP, nasr_jump_2char,                            KeyCode_S);
+    VimBind(N|V|MAP, nasr_jump_line,                             SUB_Leader, KeyCode_J);
+
     //- region editing (cursor <-> mark), see vim/4coder_nasr_vim_multiline.cpp
     VimBind(N|MAP, vim_toggle_macro,                             KeyCode_Q);
     VimBind(N|MAP, vim_play_macro,                               (Sft|KeyCode_2));

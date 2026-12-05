@@ -119,27 +119,42 @@ byp_token_is_if0(Application_Links *app, Buffer_ID buffer, Token_Array *array, i
  return(next->kind == TokenBaseKind_Comment || !HasFlag(next->flags, TokenBaseFlag_PreprocessorBody));
 }
 
+// NOTE(nasr): the buffer's slot in a per-buffer token cache. *out_valid is true when the slot is
+// still current for this token array; otherwise the slot is claimed, emptied and must be refilled.
 function Byp_If0_Cache*
-byp_if0_ranges(Application_Links *app, Buffer_ID buffer, Token_Array *array){
+byp_token_cache_slot(Application_Links *app, Byp_If0_Cache *cache, i32 *next, Buffer_ID buffer,
+                     Token_Array *array, b32 *out_valid){
  History_Record_Index history = buffer_history_get_current_state_index(app, buffer);
+ *out_valid = false;
  Byp_If0_Cache *slot = 0;
  for(i32 i = 0; i < BYP_IF0_SLOTS; i += 1){
-  Byp_If0_Cache *c = byp_if0_cache + i;
+  Byp_If0_Cache *c = cache + i;
   if(c->buffer == buffer){
-   if(c->tokens == array->tokens && c->token_count == array->count && c->history == history){ return c; }
+   if(c->tokens == array->tokens && c->token_count == array->count && c->history == history){
+    *out_valid = true;
+    return c;
+   }
    slot = c;
    break;
   }
  }
  if(slot == 0){
-  slot = byp_if0_cache + byp_if0_cache_next;
-  byp_if0_cache_next = (byp_if0_cache_next + 1) % BYP_IF0_SLOTS;
+  slot = cache + *next;
+  *next = (*next + 1) % BYP_IF0_SLOTS;
  }
  slot->buffer = buffer;
  slot->tokens = array->tokens;
  slot->token_count = array->count;
  slot->history = history;
  slot->count = 0;
+ return slot;
+}
+
+function Byp_If0_Cache*
+byp_if0_ranges(Application_Links *app, Buffer_ID buffer, Token_Array *array){
+ b32 valid = false;
+ Byp_If0_Cache *slot = byp_token_cache_slot(app, byp_if0_cache, &byp_if0_cache_next, buffer, array, &valid);
+ if(valid){ return slot; }
 
  // depth > 0 while inside a dead branch; nested #if/#ifdef inside it only count up/down
  i32 depth = 0;
@@ -168,6 +183,45 @@ byp_if0_ranges(Application_Links *app, Buffer_ID buffer, Token_Array *array){
  if(depth > 0 && array->count > 0){
   Token *last = array->tokens + array->count - 1;
   byp_if0_push(slot, Ii64(start, last->pos + last->size));
+ }
+ return slot;
+}
+
+//~ NOTE(nasr): pair each `#else` / `#elif` / `#endif` with the `#if` / `#ifdef` / `#ifndef` it
+// belongs to, for the preprocessor annotations. Same caching as the `#if 0` ranges above;
+// ranges[i] = {opener pos, directive pos}, in buffer order of the directive.
+
+global Byp_If0_Cache byp_pp_cache[BYP_IF0_SLOTS];
+global i32 byp_pp_cache_next;
+
+function Byp_If0_Cache*
+byp_pp_links(Application_Links *app, Buffer_ID buffer, Token_Array *array){
+ b32 valid = false;
+ Byp_If0_Cache *slot = byp_token_cache_slot(app, byp_pp_cache, &byp_pp_cache_next, buffer, array, &valid);
+ if(valid){ return slot; }
+
+ // openers past the stack depth are still counted so the nesting stays right, just not paired
+ local_const i32 max_depth = 64;
+ i64 stack[max_depth];
+ i32 depth = 0;
+ for(i64 i = 0; i < array->count; i += 1){
+  Token *token = array->tokens + i;
+  if(token->kind != TokenBaseKind_Preprocessor){ continue; }
+  switch(token->sub_kind){
+   case TokenCppKind_PPIf: case TokenCppKind_PPIfDef: case TokenCppKind_PPIfNDef:{
+    if(depth < max_depth){ stack[depth] = token->pos; }
+    depth += 1;
+   }break;
+   case TokenCppKind_PPElse: case TokenCppKind_PPElIf:{
+    if(depth > 0 && depth <= max_depth){ byp_if0_push(slot, Ii64(stack[depth - 1], token->pos)); }
+   }break;
+   case TokenCppKind_PPEndIf:{
+    if(depth > 0){
+     if(depth <= max_depth){ byp_if0_push(slot, Ii64(stack[depth - 1], token->pos)); }
+     depth -= 1;
+    }
+   }break;
+  }
  }
  return slot;
 }
