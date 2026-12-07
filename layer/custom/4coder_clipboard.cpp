@@ -4,14 +4,22 @@
 
 // TOP
 
+function b32
+clipboard_record_if_new(i32 clipboard_id, String_Const_u8 clip){
+ if (clip.size == 0 || string_match(clip, get_clipboard_index(&clipboard0, 0))){
+ return(false);
+ }
+ clipboard_post_internal_only(clipboard_id, clip);
+ return(true);
+ }
+
 CUSTOM_COMMAND_SIG(clipboard_record_clip)
 CUSTOM_DOC("In response to a new clipboard contents events, saves the new clip onto the clipboard history")
 {
  User_Input in = get_current_input(app);
  if (in.event.kind == InputEventKind_Core &&
  in.event.core.code == CoreCode_NewClipboardContents){
- clipboard_post_internal_only(0, in.event.core.string);
- clipboard_post_internal_only(0, in.event.core.string);
+ clipboard_record_if_new(0, in.event.core.string);
  }
  }
 
@@ -32,13 +40,8 @@ CUSTOM_DOC("In response to a new clipboard contents events, saves the new clip o
  function b32
  clipboard_update_history_from_system(Application_Links *app, i32 clipboard_id){
  Scratch_Block scratch(app);
- b32 result = false;
  String_Const_u8 string = system_get_clipboard(scratch, clipboard_id);
- if (string.str != 0){
- clipboard_post_internal_only(clipboard_id, string);
- result = true;
- }
- return(result);
+ return(clipboard_record_if_new(clipboard_id, string));
  }
 
  global List_String_Const_u8 clipboard_collection_list = {};
@@ -96,8 +99,11 @@ CUSTOM_DOC("In response to a new clipboard contents events, saves the new clip o
  }
  if (in.event.kind == InputEventKind_Core &&
  in.event.core.code == CoreCode_NewClipboardContents){
- String_Const_u8 stable_clip = clipboard_post_internal_only(0, in.event.core.string);
+ String_Const_u8 clip = in.event.core.string;
+ if (clipboard_record_if_new(0, clip)){
+ String_Const_u8 stable_clip = push_string_copy(scratch, clip);
  string_list_push(scratch, &clipboard_collection_list, stable_clip);
+ }
  }
  }
 
@@ -128,6 +134,25 @@ CUSTOM_DOC("In response to a new clipboard contents events, saves the new clip o
  }
  }
 
+ function void
+ clipboard_place_cursor(Application_Links *app, View_ID view, Buffer_ID buffer, i64 start, i64 end){
+ Buffer_Cursor cursor = view_compute_cursor(app, view, seek_pos(end));
+ i64 start_line = get_line_number_from_pos(app, buffer, start);
+ if (cursor.line > start_line){
+ f32 height = rect_height(view_get_buffer_region(app, view));
+ f32 line_height = get_face_metrics(app, get_face_id(app, buffer)).line_height;
+ if ((cursor.line - start_line)*line_height > 2.f*height){
+ // Starting the scroll near the destination avoids laying out all the intervening lines.
+ Buffer_Scroll scroll = view_get_buffer_scroll(app, view);
+ scroll.target.line_number = cursor.line;
+ scroll.target.pixel_shift.y = -0.5f*height;
+ scroll.position = scroll.target;
+ view_set_buffer_scroll(app, view, scroll, SetBufferScroll_NoCursorChange);
+ }
+ }
+ view_set_cursor_and_preferred_x(app, view, seek_pos(cursor.pos));
+ }
+
  CUSTOM_COMMAND_SIG(paste)
  CUSTOM_DOC("At the cursor, insert the text at the top of the clipboard.")
  {
@@ -153,7 +178,7 @@ CUSTOM_DOC("In response to a new clipboard contents events, saves the new clip o
  i64 pos = view_get_cursor_pos(app, view);
  buffer_replace_range(app, buffer, Ii64(pos), string);
  view_set_mark(app, view, seek_pos(pos));
- view_set_cursor_and_preferred_x(app, view, seek_pos(pos + (i32)string.size));
+ clipboard_place_cursor(app, view, buffer, pos, pos + string.size);
 
  ARGB_Color argb = fcolor_resolve(fcolor_id(defcolor_paste));
  buffer_post_fade(app, buffer, 0.667f, Ii64_size(pos, string.size), argb);
@@ -193,7 +218,7 @@ CUSTOM_DOC("In response to a new clipboard contents events, saves the new clip o
  i64 pos = range.min;
 
  buffer_replace_range(app, buffer, range, string);
- view_set_cursor_and_preferred_x(app, view, seek_pos(pos + string.size));
+ clipboard_place_cursor(app, view, buffer, pos, pos + string.size);
 
  ARGB_Color argb = fcolor_resolve(fcolor_id(defcolor_paste));
  buffer_post_fade(app, buffer, 0.667f, Ii64_size(pos, string.size), argb);
@@ -220,9 +245,13 @@ CUSTOM_DOC("In response to a new clipboard contents events, saves the new clip o
  }
 
  CUSTOM_COMMAND_SIG(clear_clipboard)
- CUSTOM_DOC("Clears the history of the clipboard")
+ CUSTOM_DOC("Clears older clipboard entries and keeps the current clip.")
  {
+ clipboard_update_history_from_system(app, 0);
+ Scratch_Block scratch(app);
+ String_Const_u8 current = push_clipboard_index(scratch, 0, 0);
  clipboard_clear(0);
+ clipboard_record_if_new(0, current);
  }
 
  ////////////////////////////////

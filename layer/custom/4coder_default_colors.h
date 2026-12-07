@@ -45,10 +45,12 @@ CUSTOM_ID(colors, defcolor_back_cycle);
 CUSTOM_ID(colors, defcolor_text_cycle);
 CUSTOM_ID(colors, defcolor_line_numbers_back);
 CUSTOM_ID(colors, defcolor_line_numbers_text);
+CUSTOM_ID(colors, defcolor_cursor_trail);
 
 struct Color_Table_Node{
  Color_Table_Node *next;
  String_Const_u8 name;
+ String_Const_u8 pending_file;
  Color_Table table;
  };
 

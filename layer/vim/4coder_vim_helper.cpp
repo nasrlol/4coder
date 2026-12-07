@@ -226,11 +226,15 @@ function void vim_advance_cursor_blink(Frame_Info frame_info){
  if(params->edit_type == EDIT_LineWise){
  range = range_union(get_line_range_from_pos(app, buffer, begin_pos),
  get_line_range_from_pos(app, buffer, end_pos));
+ if(params->request == REQUEST_Yank || params->request == REQUEST_Delete){
+  range.max = Min(range.max + 1, buffer_size);
+ }else{
  if(++range.max >= buffer_size){
  range.max = buffer_size;
  range.min = Max(0, range.min-1);
  }
  range.max -= (params->request == REQUEST_Change);
+ }
  }
 
  vim_request_vtable[params->request](app, view, buffer, range);

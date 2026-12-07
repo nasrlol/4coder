@@ -13,6 +13,7 @@ struct Clipboard{
  String_Const_u8 *clips;
  u32 clip_index;
  u32 clip_capacity;
+ u64 revision;
 };
 
 #endif //4CODER_CLIPBOARD_H

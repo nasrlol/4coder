@@ -33,6 +33,7 @@ global b32 vim_use_bottom_cursor;
 global f32 vim_cursor_blink;
 global Vec2_f32 vim_nxt_cursor_pos;
 global Vec2_f32 vim_cur_cursor_pos;
+function void nasr_reset_cursor_trails();
 
 global View_ID vim_lister_view_id;
 global View_ID vim_cur_active_view;
@@ -48,9 +49,17 @@ function Rect_f32 vim_get_bottom_rect(Application_Links *app){
  }
 
 
+ struct Vim_Peek_Scroll{
+ Buffer_Point target;
+ f32 offset; // Current position relative to the target, in pixels.
+ f32 velocity;
+ f32 time_left;
+ };
+
  struct Vim_Buffer_Peek_Entry{
  Buffer_Identifier buffer_id;
- f32 cur_ratio, nxt_ratio;
+ Vim_Peek_Scroll expanded;
+ Vim_Peek_Scroll collapsed;
  };
 
  global b32 vim_show_buffer_peek;
@@ -70,11 +79,11 @@ function Rect_f32 vim_get_bottom_rect(Application_Links *app){
 
 
  global Vim_Buffer_Peek_Entry vim_default_peek_list[] = {
- { buffer_identifier(string_u8_litexpr("*compilation*")), 1.f, 1.f },
+ { buffer_identifier(string_u8_litexpr("*compilation*")) },
  #if VIM_USE_REIGSTER_BUFFER
- { buffer_identifier(string_u8_litexpr("*registers*")),   1.f, 1.f },
+ { buffer_identifier(string_u8_litexpr("*registers*")) },
  #endif
- { buffer_identifier(string_u8_litexpr("*messages*")),    1.f, 1.f },
+ { buffer_identifier(string_u8_litexpr("*messages*")) },
  };
 
  global Vim_Buffer_Peek_Entry vim_buffer_peek_list[ArrayCount(vim_default_peek_list) + VIM_ADDITIONAL_PEEK];
@@ -170,3 +179,4 @@ function Rect_f32 vim_get_bottom_rect(Application_Links *app){
  return result;
 }
 function void vim_update_registers(Application_Links *app);
+function void vim_finish_register_write(Application_Links *app, Vim_Register *reg);

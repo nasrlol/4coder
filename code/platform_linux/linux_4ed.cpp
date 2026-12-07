@@ -131,7 +131,7 @@ struct Linux_Input_Chunk_Transient {
     b8 mouse_l_release;
     b8 mouse_r_press;
     b8 mouse_r_release;
-    i8 mouse_wheel;
+    i32 mouse_wheel;
     b8 trying_to_kill;
 };
 
@@ -161,6 +161,7 @@ struct Linux_Vars {
     
     Display* dpy;
     Window win;
+    b32 gl_software_renderer;
     
     b32 has_xfixes;
     int xfixes_selection_event;
@@ -199,6 +200,11 @@ struct Linux_Vars {
     String_Const_u8 clipboard_contents;
     b32 received_new_clipboard;
     b32 clipboard_catch_all;
+    Window clipboard_requestor;
+    b32 clipboard_request_pending;
+    b32 clipboard_receiving_incr;
+    Arena clipboard_chunks_arena;
+    List_String_Const_u8 clipboard_chunks;
     
     pthread_mutex_t audio_mutex;
     pthread_cond_t audio_cond;
@@ -210,6 +216,7 @@ struct Linux_Vars {
     Atom atom_TARGETS;
     Atom atom_CLIPBOARD;
     Atom atom_UTF8_STRING;
+    Atom atom_INCR;
     Atom atom__NET_WM_STATE;
     Atom atom__NET_WM_STATE_MAXIMIZED_HORZ;
     Atom atom__NET_WM_STATE_MAXIMIZED_VERT;
@@ -285,7 +292,11 @@ handle_to_object(Plat_Handle ph){
 
 Plat_Handle
 object_to_handle(Linux_Object* obj) {
-    return *(Plat_Handle*)&obj;
+    // NOTE(nasr): Plat_Handle is wider than a pointer; reading it straight out of `obj` pulled
+    // the rest of the handle from the stack (ASan stack-buffer-overflow, garbage high bytes)
+    Plat_Handle result = {};
+    block_copy(&result, &obj, sizeof(obj));
+    return(result);
 }
 
 internal Linux_Object*
@@ -729,6 +740,15 @@ glx_create_context(GLXFBConfig fb_config){
     
     //LOG("Making context current\n");
     glXMakeCurrent(linuxvars.dpy, linuxvars.win, ctx);
+    // Mesa's software renderer is faster with masked coverage than with divergent branches.
+    if (glx_exts && strstr(glx_exts, "GLX_MESA_query_renderer") != 0){
+        PFNGLXQUERYCURRENTRENDERERINTEGERMESAPROC query_renderer =
+            (PFNGLXQUERYCURRENTRENDERERINTEGERMESAPROC)glXGetProcAddressARB((const GLubyte*)"glXQueryCurrentRendererIntegerMESA");
+        unsigned int accelerated = 1;
+        if (query_renderer && query_renderer(GLX_RENDERER_ACCELERATED_MESA, &accelerated)){
+            linuxvars.gl_software_renderer = (accelerated == 0);
+        }
+    }
     
     //glx_enable_vsync();
     
@@ -759,6 +779,7 @@ linux_x11_init(int argc, char** argv, Plat_Settings* settings) {
     LOAD_ATOM(TARGETS);
     LOAD_ATOM(CLIPBOARD);
     LOAD_ATOM(UTF8_STRING);
+    LOAD_ATOM(INCR);
     LOAD_ATOM(_NET_WM_STATE);
     LOAD_ATOM(_NET_WM_STATE_MAXIMIZED_HORZ);
     LOAD_ATOM(_NET_WM_STATE_MAXIMIZED_VERT);
@@ -888,7 +909,10 @@ linux_x11_init(int argc, char** argv, Plat_Settings* settings) {
         
         // request notifications for CLIPBOARD updates.
         if(has_xfixes) {
-            XFixesSelectSelectionInput(linuxvars.dpy, linuxvars.win, linuxvars.atom_CLIPBOARD, XFixesSetSelectionOwnerNotifyMask);
+            XFixesSelectSelectionInput(linuxvars.dpy, linuxvars.win, linuxvars.atom_CLIPBOARD,
+                                       XFixesSetSelectionOwnerNotifyMask |
+                                       XFixesSelectionWindowDestroyNotifyMask |
+                                       XFixesSelectionClientCloseNotifyMask);
         }
     }
     
@@ -1292,8 +1316,43 @@ linux_clipboard_send(XSelectionRequestEvent* req) {
     XSendEvent(req->display, req->requestor, True, 0, (XEvent*)&rsp);
 }
 
-internal String_Const_u8
-linux_clipboard_recv(Arena *arena){
+internal void
+linux_clipboard_finish_request() {
+    for(Node_String_Const_u8 *chunk = linuxvars.clipboard_chunks.first; chunk != 0; chunk = chunk->next){
+        XFree(chunk->string.str);
+    }
+    linalloc_clear(&linuxvars.clipboard_chunks_arena);
+    linuxvars.clipboard_chunks = {};
+    linuxvars.clipboard_receiving_incr = false;
+    linuxvars.clipboard_request_pending = false;
+}
+
+internal void
+linux_clipboard_cancel_request() {
+    if(linuxvars.clipboard_request_pending){
+        XDestroyWindow(linuxvars.dpy, linuxvars.clipboard_requestor);
+        linuxvars.clipboard_requestor = None;
+        linux_clipboard_finish_request();
+    }
+}
+
+internal void
+linux_clipboard_request() {
+    if(linuxvars.clipboard_request_pending){ return; }
+    if(linuxvars.clipboard_requestor == None){
+        XSetWindowAttributes attributes = {};
+        attributes.event_mask = PropertyChangeMask;
+        linuxvars.clipboard_requestor = XCreateWindow(linuxvars.dpy, linuxvars.win, 0, 0, 1, 1,
+                                                       0, 0, InputOnly, CopyFromParent, CWEventMask,
+                                                       &attributes);
+    }
+    linuxvars.clipboard_request_pending = true;
+    XConvertSelection(linuxvars.dpy, linuxvars.atom_CLIPBOARD, linuxvars.atom_UTF8_STRING,
+                      linuxvars.atom_CLIPBOARD, linuxvars.clipboard_requestor, CurrentTime);
+}
+
+internal void
+linux_clipboard_read_property(b32 selection_reply) {
     Atom type;
     int fmt;
     unsigned long nitems;
@@ -1301,54 +1360,68 @@ linux_clipboard_recv(Arena *arena){
     u8 *data;
     
     int result = XGetWindowProperty(linuxvars.dpy,
-                                    linuxvars.win,
+                                    linuxvars.clipboard_requestor,
                                     linuxvars.atom_CLIPBOARD,
-                                    0L, 0x20000000L, False,
-                                    linuxvars.atom_UTF8_STRING,
+                                    0L, 0x20000000L, True,
+                                    AnyPropertyType,
                                     &type, &fmt, &nitems,
                                     &bytes_left, &data);
-    
-    String_Const_u8 clip = {};
-    if(result == Success && fmt == 8){
-        clip= push_string_copy(arena, SCu8(data, nitems));
-        XFree(data);
-        XDeleteProperty(linuxvars.dpy, linuxvars.win, linuxvars.atom_CLIPBOARD);
+
+    if(result != Success){
+        linux_clipboard_cancel_request();
+        return;
     }
-    
-    return(clip);
+    if(selection_reply && type == linuxvars.atom_INCR && fmt == 32 && nitems == 1 && bytes_left == 0){
+        // Deleting the INCR property tells the owner to send the first chunk.
+        linuxvars.clipboard_receiving_incr = true;
+        XFree(data);
+        return;
+    }
+    if(type == linuxvars.atom_UTF8_STRING && fmt == 8 && bytes_left == 0){
+        if(linuxvars.clipboard_receiving_incr && nitems > 0){
+            // Keep the Xlib allocation until the last chunk so each byte is copied once.
+            string_list_push(&linuxvars.clipboard_chunks_arena, &linuxvars.clipboard_chunks, SCu8(data, nitems));
+            return;
+        }
+        linalloc_clear(&linuxvars.clipboard_arena);
+        linuxvars.clipboard_contents =
+            (linuxvars.clipboard_receiving_incr
+             ? string_list_flatten(&linuxvars.clipboard_arena, linuxvars.clipboard_chunks)
+             : push_string_copy(&linuxvars.clipboard_arena, SCu8(data, nitems)));
+        linuxvars.received_new_clipboard = (linuxvars.clipboard_contents.size > 0);
+        if(linuxvars.received_new_clipboard && linuxvars.clipboard_catch_all){ linux_schedule_step(); }
+    }
+    if(data != 0){ XFree(data); }
+    linux_clipboard_finish_request();
 }
 
 internal void
-linux_clipboard_recv(XSelectionEvent* ev) {
-    
-    if(ev->selection != linuxvars.atom_CLIPBOARD ||
-       ev->target != linuxvars.atom_UTF8_STRING ||
-       ev->property == None) {
+linux_clipboard_recv(XSelectionEvent *ev) {
+    if(!linuxvars.clipboard_request_pending || ev->requestor != linuxvars.clipboard_requestor ||
+       ev->selection != linuxvars.atom_CLIPBOARD || ev->target != linuxvars.atom_UTF8_STRING){
         return;
     }
-    
-    Scratch_Block scratch(&linuxvars.tctx);
-    String_Const_u8 clip = linux_clipboard_recv(scratch);
-    if (clip.size > 0){
-        linalloc_clear(&linuxvars.clipboard_arena);
-        linuxvars.clipboard_contents = push_string_copy(&linuxvars.clipboard_arena, clip);
-        linuxvars.received_new_clipboard = true;
-        linux_schedule_step();
+    if(ev->property == linuxvars.atom_CLIPBOARD){
+        linux_clipboard_read_property(true);
+    }else{
+        linux_clipboard_finish_request();
     }
 }
 
 internal
 system_get_clipboard_sig(){
-    // TODO(inso): index?
+    // Like the macOS and Windows backends, return only newly received content.
+    if(!linuxvars.received_new_clipboard){ return {}; }
+    linuxvars.received_new_clipboard = false;
     return(push_string_copy(arena, linuxvars.clipboard_contents));
 }
 
 internal void
 system_post_clipboard(String_Const_u8 str, i32 index){
-    // TODO(inso): index?
-    //LINUX_FN_DEBUG("%.*s", string_expand(str));
+    linux_clipboard_cancel_request();
     linalloc_clear(&linuxvars.clipboard_arena);
-    linuxvars.clipboard_contents = push_u8_stringf(&linuxvars.clipboard_arena, "%.*s", string_expand(str));
+    linuxvars.clipboard_contents = push_string_copy(&linuxvars.clipboard_arena, str);
+    linuxvars.received_new_clipboard = false;
     XSetSelectionOwner(linuxvars.dpy, linuxvars.atom_CLIPBOARD, linuxvars.win, CurrentTime);
 }
 
@@ -1580,11 +1653,11 @@ linux_handle_x11_events() {
                     } break;
                     
                     case Button4: {
-                        linuxvars.input.trans.mouse_wheel = -100;
+                        linuxvars.input.trans.mouse_wheel -= 100;
                     } break;
                     
                     case Button5: {
-                        linuxvars.input.trans.mouse_wheel = +100;
+                        linuxvars.input.trans.mouse_wheel += 100;
                     } break;
                 }
             } break;
@@ -1608,6 +1681,9 @@ linux_handle_x11_events() {
             
             case FocusIn:
             case FocusOut: {
+                if(event.type == FocusIn && !linuxvars.has_xfixes){
+                    linux_clipboard_request();
+                }
                 linuxvars.input.pers.mouse_l = false;
                 linuxvars.input.pers.mouse_r = false;
                 block_zero_struct(&linuxvars.input.pers.modifiers);
@@ -1659,11 +1735,20 @@ linux_handle_x11_events() {
             case SelectionNotify: {
                 linux_clipboard_recv((XSelectionEvent*)&event);
             } break;
+
+            case PropertyNotify: {
+                if(linuxvars.clipboard_receiving_incr && event.xproperty.state == PropertyNewValue &&
+                   event.xproperty.window == linuxvars.clipboard_requestor &&
+                   event.xproperty.atom == linuxvars.atom_CLIPBOARD){
+                    linux_clipboard_read_property(false);
+                }
+            } break;
             
             case SelectionClear: {
                 if(event.xselectionclear.selection == linuxvars.atom_CLIPBOARD) {
                     linalloc_clear(&linuxvars.clipboard_arena);
                     block_zero_struct(&linuxvars.clipboard_contents);
+                    linuxvars.received_new_clipboard = false;
                 }
             } break;
             
@@ -1676,13 +1761,11 @@ linux_handle_x11_events() {
                 // clipboard update notification - ask for the new content
                 if (event.type == linuxvars.xfixes_selection_event) {
                     XFixesSelectionNotifyEvent* sne = (XFixesSelectionNotifyEvent*)&event;
-                    if (sne->subtype == XFixesSelectionNotify && sne->owner != linuxvars.win){
-                        XConvertSelection(linuxvars.dpy,
-                                          linuxvars.atom_CLIPBOARD,
-                                          linuxvars.atom_UTF8_STRING,
-                                          linuxvars.atom_CLIPBOARD,
-                                          linuxvars.win,
-                                          CurrentTime);
+                    if (sne->selection == linuxvars.atom_CLIPBOARD && sne->owner != linuxvars.win){
+                        linux_clipboard_cancel_request();
+                        if(sne->subtype == XFixesSetSelectionOwnerNotify && sne->owner != None){
+                            linux_clipboard_request();
+                        }
                     }
                 }
                 
@@ -1747,6 +1830,10 @@ linux_epoll_process(struct epoll_event* events, int num_events) {
     return do_step;
 }
 
+#if defined(FCODER_BENCHMARK)
+#include "linux_4ed_benchmark.cpp"
+#endif
+
 int
 main(int argc, char **argv){
     // NOTE(allen): fucking bullshit. someone get my shit togeth :(er
@@ -1785,6 +1872,7 @@ main(int argc, char **argv){
     // NOTE(allen): memory
     linuxvars.frame_arena = make_arena_system();
     linuxvars.clipboard_arena = make_arena_system();
+    linuxvars.clipboard_chunks_arena = make_arena_system();
     render_target.arena = make_arena_system(KB(256));
     
     //linuxvars.fontconfig = FcInitLoadConfigAndFonts();
@@ -1939,19 +2027,37 @@ main(int argc, char **argv){
     linux_schedule_step();
     b32 first_step = true;
     u64 timer_start = system_now_time();
-    
+
+#if defined(FCODER_BENCHMARK)
+    Linux_Frame_Benchmark bench = linux_benchmark_init();
+    if (bench.frames){ render_target.benchmark = &bench.frame; }
+#endif
     for (;;) {
-        
+#if defined(FCODER_BENCHMARK)
+        u64 event_start = bench.frames ? system_now_time() : 0;
+#endif
         if (XEventsQueued(linuxvars.dpy, QueuedAlready)){
             linux_handle_x11_events();
         }
+#if defined(FCODER_BENCHMARK)
+        if (bench.frames){ bench.frame.event_poll += system_now_time() - event_start; }
+#endif
         
         system_mutex_release(linuxvars.global_frame_mutex);
         
         struct epoll_event events[16];
         int num_events = epoll_wait(linuxvars.epoll, events, ArrayCount(events), -1);
         
+#if defined(FCODER_BENCHMARK)
+        u64 mutex_start = bench.frames ? system_now_time() : 0;
+#endif
         system_mutex_acquire(linuxvars.global_frame_mutex);
+#if defined(FCODER_BENCHMARK)
+        if (bench.frames){
+            event_start = system_now_time();
+            bench.frame.mutex_wait += event_start - mutex_start;
+        }
+#endif
         
         if (num_events == -1){
             if (errno != EINTR){
@@ -1961,7 +2067,11 @@ main(int argc, char **argv){
             continue;
         }
         
-        if(!linux_epoll_process(events, num_events)) {
+        b32 do_step = linux_epoll_process(events, num_events);
+#if defined(FCODER_BENCHMARK)
+        if (bench.frames){ bench.frame.event_poll += system_now_time() - event_start; }
+#endif
+        if(!do_step) {
             continue;
         }
         
@@ -1970,15 +2080,15 @@ main(int argc, char **argv){
         // NOTE(allen): Frame Clipboard Input
         // Request clipboard contents from X11 on first step, or every step if they don't have XFixes notification ability.
         if (first_step || (!linuxvars.has_xfixes && linuxvars.clipboard_catch_all)){
-            XConvertSelection(linuxvars.dpy, linuxvars.atom_CLIPBOARD, linuxvars.atom_UTF8_STRING, linuxvars.atom_CLIPBOARD, linuxvars.win, CurrentTime);
+            linux_clipboard_request();
         }
         
         Application_Step_Input input = {};
         
         if (linuxvars.received_new_clipboard && linuxvars.clipboard_catch_all){
             input.clipboard = linuxvars.clipboard_contents;
+            linuxvars.received_new_clipboard = false;
         }
-        linuxvars.received_new_clipboard = false;
         
         input.first_step = first_step;
         input.dt = frame_useconds/1000000.f; // variable?
@@ -1994,6 +2104,16 @@ main(int argc, char **argv){
         input.mouse.press_r = linuxvars.input.trans.mouse_r_press;
         input.mouse.release_r = linuxvars.input.trans.mouse_r_release;
         input.mouse.wheel = linuxvars.input.trans.mouse_wheel;
+#if defined(FCODER_BENCHMARK)
+        if (bench.frames){
+            if (bench.index == bench.warmup){ linux_benchmark_begin(&bench); }
+            if (bench.scroll && bench.index % 3 == 0){
+                input.mouse.out_of_window = false;
+                input.mouse.p = V2i32(render_target.width/4, render_target.height/3);
+                input.mouse.wheel = (bench.index % 240 < 120) ? 100 : -100;
+            }
+        }
+#endif
         
         // NOTE(allen): Application Core Update
         Application_Step_Result result = {};
@@ -2020,13 +2140,56 @@ main(int argc, char **argv){
             linuxvars.cursor = result.mouse_cursor_type;
         }
         
-        gl_render(&render_target);
-        glXSwapBuffers(linuxvars.dpy, linuxvars.win);
+#if defined(FCODER_BENCHMARK)
+        u64 submit_start = bench.frames ? system_now_time() : 0;
+        linux_benchmark_gpu_stamp(&bench, 0);
+#endif
+        gl_render(&render_target, !linuxvars.gl_software_renderer);
+#if defined(FCODER_BENCHMARK)
+        linux_benchmark_gpu_stamp(&bench, 1);
+        u64 swap_start = bench.frames ? system_now_time() : 0;
+        if (bench.offscreen){
+            // Measure completion without the compositor's presentation cadence.
+            glFinish();
+        }
+        else
+#endif
+        {
+            glXSwapBuffers(linuxvars.dpy, linuxvars.win);
+        }
+#if defined(FCODER_BENCHMARK)
+        if (bench.frames){
+            u64 swap_end = system_now_time();
+            bench.frame.gl_submit = swap_start - submit_start;
+            bench.frame.swap = swap_end - swap_start;
+            bench.frame.interval = swap_end - bench.prev_swap_end;
+            bench.frame.active = swap_end - linuxvars.last_step_time + bench.frame.event_poll;
+            if (bench.index >= bench.warmup){
+                bench.samples[bench.index - bench.warmup] = bench.frame;
+            }
+            bench.prev_swap_end = swap_end;
+            bench.frame = {};
+            bench.index += 1;
+            if (bench.index == bench.warmup + bench.frames){
+                linux_benchmark_report(&bench);
+                return 0;
+            }
+        }
+#endif
         
         // TODO(allen): don't let the screen size change until HERE after the render
         
         // NOTE(allen): Schedule a step if necessary
+#if defined(FCODER_BENCHMARK)
+        if (bench.frames && bench.uncapped){
+            struct itimerspec retry = {};
+            retry.it_value.tv_nsec = 1;
+            timerfd_settime(linuxvars.step_timer_fd, 0, &retry, 0);
+        }
+        else if (bench.frames || result.animating){
+#else
         if (result.animating){
+#endif
             linux_schedule_step();
         }
         

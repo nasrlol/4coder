@@ -3,25 +3,6 @@
 #define CalculateCStringLength    strlen
 #define S8Lit(s)                  string_u8_litexpr(s)
 
-// BitOffset - find the bit position (0-based from LSB) of a set bit
-internal int BitOffset(u32 value) {
- int offset = 0;
- while ((value & 1) == 0) {
- value >>= 1;
- offset++;
- }
- return offset;
- }
-
- enum keybinding_mode
- {
- KeyBindingMode_0,
- KeyBindingMode_1,
- KeyBindingMode_2,
- KeyBindingMode_3,
- KeyBindingMode_MAX
- };
-
  typedef u32 F4_SyntaxFlags;
  enum
  {
@@ -89,191 +70,11 @@ internal int BitOffset(u32 value) {
  return f4_syntax_opts[f4_active_syntax_opt_idx].name;
  }
 
- typedef u32 ColorFlags;
- enum
- {
- ColorFlag_Macro = (1<<0),
- ColorFlag_PowerMode = (1<<1),
- };
-
- struct ColorCtx
- {
- Token token;
- Buffer_ID buffer;
- ColorFlags flags;
- keybinding_mode mode;
- };
-
- internal ColorCtx
- ColorCtx_Token(Token token, Buffer_ID buffer)
- {
- ColorCtx ctx = {0};
- ctx.token = token;
- ctx.buffer = buffer;
- return ctx;
- }
-
- internal ColorCtx
- ColorCtx_Cursor(ColorFlags flags, keybinding_mode mode)
- {
- ColorCtx ctx = {0};
- ctx.flags = flags;
- ctx.mode = mode;
- return ctx;
- }
-
- static ARGB_Color
- F4_ARGBFromID(Color_Table table, Managed_ID id, int subindex)
- {
- ARGB_Color result = 0;
- FColor color = fcolor_id(id);
- if (color.a_byte == 0){
- if (color.id != 0){
- result = finalize_color(table, color.id, subindex);
- }
- }
- else{
- result = color.argb;
- }
- return(result);
- }
-
- static ARGB_Color
- F4_ARGBFromID(Color_Table table, Managed_ID id)
- {
- return F4_ARGBFromID(table, id, 0);
- }
-
- internal ARGB_Color
- F4_GetColor(Application_Links *app, ColorCtx ctx)
- {
- Color_Table table = active_color_table;
- ARGB_Color default_color = F4_ARGBFromID(table, defcolor_text_default);
- ARGB_Color color = default_color;
- f32 t = 1;
-
- #define FillFromFlag(flag) do{ t = f4_syntax_flag_transitions[BitOffset(flag)]; }while(0)
-
- //~ NOTE(rjf): Token Color
- if(ctx.token.size != 0)
- {
- Scratch_Block scratch(app);
-
- switch(ctx.token.kind)
- {
- case TokenBaseKind_Identifier:
- {
- FillFromFlag(F4_SyntaxFlag_Functions);
- color = F4_ARGBFromID(table, defcolor_text_default);
- }break;
-
- case TokenBaseKind_Preprocessor:     { FillFromFlag(F4_SyntaxFlag_Preprocessor); color = F4_ARGBFromID(table, defcolor_preproc); } break;
- case TokenBaseKind_Keyword:          { FillFromFlag(F4_SyntaxFlag_Keywords); color = F4_ARGBFromID(table, defcolor_keyword); } break;
- case TokenBaseKind_Comment:          { color = F4_ARGBFromID(table, defcolor_comment); } break;
- case TokenBaseKind_LiteralString:    { FillFromFlag(F4_SyntaxFlag_Literals); color = F4_ARGBFromID(table, defcolor_str_constant); } break;
- case TokenBaseKind_LiteralInteger:   { FillFromFlag(F4_SyntaxFlag_Literals); color = F4_ARGBFromID(table, defcolor_int_constant); } break;
- case TokenBaseKind_LiteralFloat:     { FillFromFlag(F4_SyntaxFlag_Literals); color = F4_ARGBFromID(table, defcolor_float_constant); } break;
- case TokenBaseKind_Operator:         { FillFromFlag(F4_SyntaxFlag_Operators); color = F4_ARGBFromID(table, defcolor_text_default); } break;
-
- case TokenBaseKind_ScopeOpen:
- case TokenBaseKind_ScopeClose:
- case TokenBaseKind_ParentheticalOpen:
- case TokenBaseKind_ParentheticalClose:
- case TokenBaseKind_StatementClose:
- {
- color = F4_ARGBFromID(table, defcolor_text_default);
- break;
- }
-
- default:
- {
- switch(ctx.token.sub_kind)
- {
- case TokenCppKind_LiteralTrue:
- case TokenCppKind_LiteralFalse:
- {
- color = F4_ARGBFromID(table, defcolor_bool_constant);
- FillFromFlag(F4_SyntaxFlag_Literals);
- break;
- }
- case TokenCppKind_LiteralCharacter:
- case TokenCppKind_LiteralCharacterWide:
- case TokenCppKind_LiteralCharacterUTF8:
- case TokenCppKind_LiteralCharacterUTF16:
- case TokenCppKind_LiteralCharacterUTF32:
- {
- color = F4_ARGBFromID(table, defcolor_char_constant);
- FillFromFlag(F4_SyntaxFlag_Literals);
- break;
- }
- case TokenCppKind_PPIncludeFile:
- {
- color = F4_ARGBFromID(table, defcolor_include);
- FillFromFlag(F4_SyntaxFlag_Literals);
- break;
- }
- }
- }break;
-
- }
- }
-
- //~ NOTE(rjf): Cursor Color
- else
- {
- #if 0
- color = F4_ARGBFromID(table, defcolor_cursor, ctx.mode);
- #endif
- }
-
- return color_blend(default_color, t, color);
- }
-
- static void
- F4_SyntaxHighlight(Application_Links *app, Text_Layout_ID text_layout_id, Token_Array *array)
- {
- Color_Table table = active_color_table;
- Buffer_ID buffer = text_layout_get_buffer(app, text_layout_id);
- Range_i64 visible_range = text_layout_get_visible_range(app, text_layout_id);
- i64 first_index = token_index_from_pos(array, visible_range.first);
- Token_Iterator_Array it = token_iterator_index(0, array, first_index);
-
- for(;;)
- {
- Token *token = token_it_read(&it);
- if(!token || token->pos >= visible_range.one_past_last)
- {
- break;
- }
- ARGB_Color argb = F4_GetColor(app, ColorCtx_Token(*token, buffer));
- paint_text_color(app, text_layout_id, Ii64_size(token->pos, token->size), argb);
-
- if(!token_it_inc_all(&it))
- {
- break;
- }
- }
- }
-
- static keybinding_mode GlobalKeybindingMode;
- static Face_ID global_styled_title_face = 0;
- static Face_ID global_styled_label_face = 0;
- static Face_ID global_small_code_face = 0;
  static Rect_f32 global_cursor_rect = {0};
- static Rect_f32 global_last_cursor_rect = {0};
  static Rect_f32 global_mark_rect = {0};
+ static Rect_f32 global_last_cursor_rect = {0};
  static Rect_f32 global_last_mark_rect = {0};
- static b32 global_dark_mode = 1;
  static b32 global_battery_saver = 0;
- static View_ID global_compilation_view = 0;
- static b32 global_compilation_view_expanded = 0;
- global Arena permanent_arena = {};
-
- global int global_cursor_count = 1;
- global i64 global_cursor_positions[16] = {0};
- global i64 global_mark_positions[16] = {0};
- global int global_hide_region_boundary = 0;
-
  enum Cursor_Type
  {
  cursor_none,
@@ -283,7 +84,7 @@ internal int BitOffset(u32 value) {
  };
 
  function void
- C4_RenderCursorSymbolThingy(Application_Links *app, Rect_f32 rect,
+ draw_cursor_symbol(Application_Links *app, Rect_f32 rect,
  f32 roundness, f32 thickness,
  ARGB_Color color, Cursor_Type type)
  {
@@ -318,27 +119,9 @@ internal int BitOffset(u32 value) {
  }
  else if(type == cursor_close_range)
  {
- Rect_f32 end_top, end_side, end_bottom;
-
- // NOTE(nasr): the close bracket sits on the char's left edge (the gap before the char), in
- // every mode, so switching between normal and insert never moves it.
- Vec2_f32 end_p = {rect.x0, rect.y0};
-
- end_top.x0 = end_p.x - bracket_width;
- end_top.x1 = end_p.x - thickness;
- end_top.y0 = end_p.y;
- end_top.y1 = end_p.y + thickness;
-
- end_side.x0 = end_p.x - thickness;
- end_side.x1 = end_p.x;
- end_side.y0 = end_p.y;
- end_side.y1 = end_p.y + line_height;
-
- end_bottom.x0 = end_top.x0;
- end_bottom.x1 = end_top.x1;
- end_bottom.y1 = end_p.y + line_height;
- end_bottom.y0 = end_bottom.y1 - thickness;
-
+ // Both stems start at the insertion gap. The closing foot extends left.
+ Rect_f32 end_side = Rf32(rect.x0, rect.y0, rect.x0 + thickness, rect.y1);
+ Rect_f32 end_bottom = Rf32(rect.x0 - bracket_width, rect.y1 - thickness, rect.x0, rect.y1);
  draw_rectangle(app, end_bottom, roundness, color);
  draw_rectangle(app, end_side, roundness, color);
  }
@@ -354,22 +137,55 @@ internal int BitOffset(u32 value) {
  }
  }
 
- // NOTE(nasr): cursor trail. *rect is the smoothed state: all four edges ease toward target with
- // a frame-rate independent exponential step (never overshoots) and snap once they're within
- // half a pixel. the stretch along the direction of travel is applied to the returned rect
- // only, so it never feeds back into the state. *last_rect is the previous frame's drawn rect.
+ // The last real destination is the origin of the next motion, even on a reversal.
+ struct Nasr_Cursor_Trail{
+  View_ID view;
+  Buffer_ID buffer;
+  u32 frame;
+  i64 pos;
+  Vec2_f32 center, delta;
+  f32 width_scale, opacity;
+  Buffer_Point camera;
+  Rect_f32 region;
+  u64 start_us, duration_us;
+ };
+ global Nasr_Cursor_Trail nasr_cursor_trail, nasr_mark_trail;
+
+ function void
+ nasr_reset_cursor_trails(){
+  nasr_cursor_trail = {};
+  nasr_mark_trail = {};
+ }
+
+ enum Nasr_Cursor_Trail_Mode{
+  NasrTrail_Legacy = 1,
+  NasrTrail_Directional = 2,
+  NasrTrail_Combined = NasrTrail_Legacy | NasrTrail_Directional,
+ };
+
+ function Nasr_Cursor_Trail_Mode
+ nasr_cursor_trail_mode(){
+  if(def_get_config_b32(vars_save_string_lit("combine_cursor_trails"))){ return NasrTrail_Combined; }
+  return def_get_config_b32(vars_save_string_lit("use_legacy_cursor_trail")) ? NasrTrail_Legacy : NasrTrail_Directional;
+ }
+
+ function u64
+ nasr_trail_setting(Application_Links *app, String_ID key, u64 fallback){
+  Variable_Handle var = def_get_config_var(key);
+  return vars_is_nil(var) ? fallback : vars_u64_from_var(app, var);
+ }
+
  function Rect_f32
- DoTheCursorInterpolation(Application_Links *app, Frame_Info frame_info,
- Rect_f32 *rect, Rect_f32 *last_rect, Rect_f32 target)
+ nasr_legacy_interpolate(Application_Links *app, Frame_Info frame_info,
+ Rect_f32 *rect, Rect_f32 *last_rect, Rect_f32 target, f32 speed, f32 stretch)
  {
- b32 should_animate = !global_battery_saver && !def_get_config_b32(vars_save_string_lit("f4_disable_cursor_trails"));
- if(!should_animate)
+ if(speed <= 0.f)
  {
  *rect = *last_rect = target;
  return target;
  }
 
- const f32 trail_rate = 40.f; // higher = catches up faster
+ const f32 trail_rate = 40.f*speed; // higher = catches up faster
  f32 t = 1.f - expf(-trail_rate*frame_info.animation_dt);
  f32 y_change = target.y0 - rect->y0;
 
@@ -384,9 +200,9 @@ internal int BitOffset(u32 value) {
  else{ animate_in_n_milliseconds(app, 0); }
 
  Rect_f32 drawn = *rect;
- if(!def_get_config_b32(vars_save_string_lit("disable_cursor_trail_stretch")))
+ if(stretch > 0.f)
  {
- drawn.y1 = drawn.y0 + rect_height(*rect)*(1.f + fabsf(y_change)/30.f);
+ drawn.y1 = drawn.y0 + rect_height(*rect)*(1.f + (fabsf(y_change)/30.f)*stretch);
  }
  if(y_change > 0.f){      drawn.y0 = Max(drawn.y0, last_rect->y0); }
  else if(y_change < 0.f){ drawn.y1 = Min(drawn.y1, last_rect->y1); }
@@ -396,35 +212,175 @@ internal int BitOffset(u32 value) {
  }
 
  function void
- F4_Cursor_RenderEmacsStyle(Application_Links *app, View_ID view_id, b32 is_active_view,
+ nasr_legacy_cursor_trails(Application_Links *app, Frame_Info frame, Rect_f32 view, Range_i64 visible,
+                          i64 cursor_pos, i64 mark_pos, Rect_f32 *cursor, Rect_f32 *mark){
+  if(!range_contains_inclusive(visible, cursor_pos)){
+   f32 width = rect_width(*cursor);
+   cursor->x0 = view.x0;
+   cursor->x1 = view.x0 + width;
+  }
+  if(mark_pos > visible.end){
+   mark->x0 = 0;
+   mark->y0 = mark->y1 = view.y1;
+  }
+  if(!range_contains_inclusive(visible, mark_pos)){
+   f32 width = rect_width(*mark);
+   mark->x0 = view.x0;
+   mark->x1 = view.x0 + width;
+  }
+
+  f32 speed = 0.f, stretch = 0.f;
+  if(!global_battery_saver && !def_get_config_b32(vars_save_string_lit("f4_disable_cursor_trails"))){
+   speed = (f32)nasr_trail_setting(app, vars_save_string_lit("legacy_cursor_trail_speed_percent"), 100)/100.f;
+   if(!def_get_config_b32(vars_save_string_lit("disable_cursor_trail_stretch"))){
+    stretch = (f32)nasr_trail_setting(app, vars_save_string_lit("legacy_cursor_trail_stretch_percent"), 100)/100.f;
+   }
+  }
+  nasr_legacy_interpolate(app, frame, &global_cursor_rect, &global_last_cursor_rect, *cursor, speed, stretch);
+  nasr_legacy_interpolate(app, frame, &global_mark_rect, &global_last_mark_rect, *mark, speed, stretch);
+ }
+
+ // Fill the convex outline once per scanline so translucent edges never overlap.
+ function void
+ nasr_draw_trail_ribbon(Application_Links *app, Vec2_f32 edge, Vec2_f32 half_span, Vec2_f32 tip, ARGB_Color color){
+  Vec2_f32 offset = tip - edge;
+  f32 length = sqrtf(offset.x*offset.x + offset.y*offset.y);
+  if(length <= 0.f){ return; }
+  // Keep the body at cursor thickness. Only the last third (at most one half-span) tapers.
+  f32 cap = Min(length/3.f, fabsf(half_span.x) + fabsf(half_span.y));
+  Vec2_f32 shoulder = tip - offset*(cap/length);
+  Vec2_f32 points[] = {edge - half_span, edge + half_span, shoulder + half_span, tip, shoulder - half_span};
+  f32 top = points[0].y, bottom = top;
+  for(Vec2_f32 p : points){ top = Min(top, p.y); bottom = Max(bottom, p.y); }
+  for(f32 y = ceilf(top - 0.5f); y + 0.5f < bottom; y += 1.f){
+   f32 mid = y + 0.5f, left = max_f32, right = -max_f32;
+   Vec2_f32 a = points[ArrayCount(points) - 1];
+   for(Vec2_f32 b : points){
+    if((a.y <= mid && mid < b.y) || (b.y <= mid && mid < a.y)){
+     f32 x = lerp(a.x, (mid - a.y)/(b.y - a.y), b.x);
+     left = Min(left, x);
+     right = Max(right, x);
+    }
+    a = b;
+   }
+   if(left < right){ draw_rectangle(app, Rf32(left, y, right, y + 1.f), 0.f, color); }
+  }
+ }
+
+ function void
+ nasr_draw_cursor_trail(Application_Links *app, Nasr_Cursor_Trail *trail, View_ID view, Buffer_ID buffer,
+                        Text_Layout_ID layout, i64 pos, Rect_f32 cell, Frame_Info frame, ARGB_Color color, f32 cursor_width = 0.f){
+  Rect_f32 region = text_layout_region(app, layout);
+  Vec2_f32 center = rect_center(cell);
+  Buffer_Point camera = view_get_buffer_scroll(app, view).position;
+  b32 visible = rect_width(cell) > 0 && rect_height(cell) > 0 && rect_contains_point(region, center);
+  b32 continuous = visible && trail->view == view && trail->buffer == buffer &&
+                   (u32)frame.index - trail->frame <= 1 &&
+                   camera.line_number == trail->camera.line_number && camera.pixel_shift == trail->camera.pixel_shift &&
+                   region.p0 == trail->region.p0 && region.p1 == trail->region.p1;
+  if(!continuous || global_battery_saver || ((pos != trail->pos || trail->duration_us) &&
+      def_get_config_b32(vars_save_string_lit("f4_disable_cursor_trails")))){
+   trail->duration_us = 0;
+  }else if(pos != trail->pos){
+   Vec2_f32 delta = trail->center - center;
+   f32 distance = sqrtf(delta.x*delta.x + delta.y*delta.y);
+   f32 unit = get_face_metrics(app, get_face_id(app, buffer)).normal_advance;
+   u64 quiet = nasr_trail_setting(app, vars_save_string_lit("cursor_trail_min_distance"), 1);
+   u64 snap = nasr_trail_setting(app, vars_save_string_lit("cursor_trail_snap_distance"), 40);
+   trail->duration_us = 0;
+   if(unit > 0 && distance > unit*quiet + 0.01f && distance <= unit*snap){
+    f32 limit = unit*nasr_trail_setting(app, vars_save_string_lit("cursor_trail_length"), 3);
+    u64 opacity = nasr_trail_setting(app, vars_save_string_lit("cursor_trail_opacity_percent"), 56);
+    if(limit > 0 && opacity > 0){
+     trail->opacity = (f32)Min(opacity, 100)/100.f;
+     u64 width = nasr_trail_setting(app, vars_save_string_lit("cursor_trail_width_percent"), 100);
+     trail->width_scale = (f32)Min(width, 100)/100.f;
+     trail->delta = delta*(Min(distance, limit)/distance);
+     u64 ms = nasr_trail_setting(app, vars_save_string_lit("cursor_trail_duration_ms"), 75);
+     trail->duration_us = 1000*Min(ms, max_u64/1000);
+     trail->start_us = system_now_time();
+    }
+   }
+  }else if(center != trail->center){
+   trail->duration_us = 0;
+  }
+
+  trail->view = visible ? view : 0;
+  trail->buffer = buffer;
+  trail->frame = (u32)frame.index;
+  trail->camera = camera;
+  trail->region = region;
+  trail->center = center;
+  trail->pos = pos;
+  if(!trail->duration_us){ return; }
+  u64 elapsed = system_now_time() - trail->start_us;
+  if(elapsed >= trail->duration_us){ trail->duration_us = 0; return; }
+  f32 remaining = 1.f - (f32)elapsed/(f32)trail->duration_us;
+  Vec2_f32 delta = trail->delta*remaining;
+  Color_Array trail_colors = finalize_color_array(defcolor_cursor_trail);
+  Vec4_f32 tint = unpack_color(trail_colors.count ? trail_colors.vals[0] : color);
+  tint.a *= trail->opacity*remaining;
+  ARGB_Color faded = pack_color(tint);
+  if(def_get_config_b32(vars_save_string_lit("disable_cursor_trail_stretch"))){
+   draw_rectangle(app, Rf32(cell.p0 + delta, cell.p1 + delta), 1.f, faded);
+  }else{
+   Vec2_f32 half = (cell.p1 - cell.p0)*0.5f;
+   // Vim draws a narrow stem at the insertion point. Keep that anchor, but size
+   // the ribbon from the character cell just as for the stock block cursor.
+   f32 half_width = cursor_width > 0.f ? 0.5f*cursor_width : half.x;
+   b32 side = fabsf(delta.x)*half.y > fabsf(delta.y)*half_width;
+   f32 reach = side ? fabsf(delta.x) : fabsf(delta.y);
+   f32 radius = side ? half.x : half.y;
+   if(reach <= radius || trail->width_scale <= 0.f){ return; }
+   Vec2_f32 edge = center;
+   if(side){ edge.x += delta.x < 0.f ? -half.x : half.x; }
+   else{ edge.y += delta.y < 0.f ? -half.y : half.y; }
+   Vec2_f32 span = side ? V2f32(0.f, half.y) : V2f32(half_width, 0.f);
+   nasr_draw_trail_ribbon(app, edge, span*trail->width_scale, center + delta, faded);
+  }
+  animate_in_n_milliseconds(app, 0);
+ }
+
+ // Center the cursor and mark within the face's glyph area, above the line gap.
+ function void
+ nasr_apply_cursor_height(Application_Links *app, Buffer_ID buffer, Rect_f32 *cursor, Rect_f32 *mark){
+ u64 percent = def_get_config_u64(app, vars_save_string_lit("cursor_height"));
+ if(percent == 0){ percent = 100; }
+ f32 scale = Min(percent, 100)*0.01f;
+ Face_Metrics metrics = get_face_metrics(app, get_face_id(app, buffer));
+ f32 glyph_height = metrics.ascent - metrics.descent;
+ Rect_f32 *cells[] = {cursor, mark};
+ for(Rect_f32 *cell : cells){
+  f32 available = Min(glyph_height, rect_height(*cell));
+  if(available > 0.f){
+   f32 height = available*scale;
+   cell->y0 += 0.5f*(available - height);
+   cell->y1 = cell->y0 + height;
+  }
+ }
+ }
+
+ function void
+ draw_cursor_and_mark(Application_Links *app, View_ID view_id, b32 is_active_view,
  Buffer_ID buffer, Text_Layout_ID text_layout_id,
  f32 roundness, f32 outline_thickness, Frame_Info frame_info)
  {
  Rect_f32 view_rect = view_get_screen_rect(app, view_id);
  Rect_f32 clip = draw_set_clip(app, view_rect);
- Range_i64 visible_range = text_layout_get_visible_range(app, text_layout_id);
 
  b32 has_highlight_range = draw_highlight_range(app, view_id, buffer, text_layout_id, roundness);
 
- ColorFlags flags = 0;
- flags |= !!global_keyboard_macro_is_recording * ColorFlag_Macro;
-
- #if 0
- ARGB_Color cursor_color = F4_GetColor(app, ColorCtx_Cursor(flags, GlobalKeybindingMode));
- #endif
-
-
  ARGB_Color cursor_color                            =  0;
- ARGB_Color mark_color                              =  F4_ARGBFromID(active_color_table, nasr_mark_color, 0);
- ARGB_Color inactive_cursor_color                   =  F4_ARGBFromID(active_color_table, nasr_cursor_inactive, 0);
+ ARGB_Color mark_color                              =  fcolor_resolve(fcolor_id(nasr_mark_color));
+ ARGB_Color inactive_cursor_color                   =  fcolor_resolve(fcolor_id(nasr_cursor_inactive));
 
- if(vim_state.mode == VIM_Normal)      cursor_color =  F4_ARGBFromID(active_color_table, nasr_vim_cursor_normal, 0);
- else if(vim_state.mode == VIM_Insert) cursor_color =  F4_ARGBFromID(active_color_table, nasr_vim_cursor_insert, 0);
+ if(vim_state.mode == VIM_Normal)      cursor_color =  fcolor_resolve(fcolor_id(nasr_vim_cursor_normal));
+ else if(vim_state.mode == VIM_Insert) cursor_color =  fcolor_resolve(fcolor_id(nasr_vim_cursor_insert));
  else if(vim_state.mode == VIM_Visual) {
- cursor_color =  F4_ARGBFromID(active_color_table, nasr_vim_cursor_visual, 0);
+ cursor_color =  fcolor_resolve(fcolor_id(nasr_vim_cursor_visual));
  mark_color   =  cursor_color;
  }
- else                                  cursor_color =  F4_ARGBFromID(active_color_table, defcolor_cursor, 0);
+ else                                  cursor_color =  fcolor_resolve(fcolor_id(defcolor_cursor));
 
 
  if(is_active_view == 0) {
@@ -432,22 +388,11 @@ internal int BitOffset(u32 value) {
  mark_color   = inactive_cursor_color;
  }
 
- // NOTE: oplossing
- {
- // NOTE(nasr): no visual-mode +1 needed, the close bracket is drawn on the char's right edge
- i64 cursor_pos = view_get_cursor_pos(app, view_id);
- i64 mark_pos   = view_get_mark_pos(app, view_id);
- global_cursor_positions[0] = cursor_pos;
- global_mark_positions[0] = mark_pos;
- }
-
  if(!has_highlight_range)
  {
 
- for(int i = 0; i < 1/*global_cursor_count*/; ++i)
- {
- i64 cursor_pos = global_cursor_positions[0];
- i64 mark_pos = global_mark_positions[0];
+ i64 cursor_pos = view_get_cursor_pos(app, view_id);
+ i64 mark_pos = view_get_mark_pos(app, view_id);
 
  Cursor_Type cursor_type = cursor_none;
  Cursor_Type mark_type = cursor_none;
@@ -462,77 +407,43 @@ internal int BitOffset(u32 value) {
  mark_type = cursor_open_range;
  }
 
- if(global_hide_region_boundary)
+ if(vim_state.mode == VIM_Insert)
  {
  cursor_type = cursor_insert;
- mark_type = cursor_none;
  }
 
  Rect_f32 target_cursor = text_layout_character_on_screen(app, text_layout_id, cursor_pos);
  Rect_f32 target_mark = text_layout_character_on_screen(app, text_layout_id, mark_pos);
 
- // NOTE(nasr): size cursor/mark to `cursor_height` percent of the glyph area (ascent..descent)
- // instead of the full line height, centered on it. unset/0 means 100. glyphs sit with their
- // baseline at line top + ascent, so the line gap is all below the text. draw-only.
+ nasr_apply_cursor_height(app, buffer, &target_cursor, &target_mark);
+
+ Nasr_Cursor_Trail_Mode trails = nasr_cursor_trail_mode();
+ Rect_f32 mark_trail = target_mark;
  {
- u64 cursor_height_100 = def_get_config_u64(app, vars_save_string_lit("cursor_height"));
- if(cursor_height_100 == 0){ cursor_height_100 = 100; }
- f32 cursor_height_scale = Min(cursor_height_100, 100)*0.01f;
- Face_Metrics face_metrics = get_face_metrics(app, get_face_id(app, buffer));
- f32 text_h = face_metrics.ascent - face_metrics.descent;
- if(text_h > 0.f)
- {
- f32 h   = cursor_height_scale*text_h;
- f32 pad = 0.5f*(text_h - h);
- target_cursor.y0 += pad; target_cursor.y1 = Min(target_cursor.y1, target_cursor.y0 + h);
- target_mark.y0   += pad; target_mark.y1   = Min(target_mark.y1,   target_mark.y0   + h);
+ if(is_active_view && (trails & NasrTrail_Directional)){
+  Rect_f32 stem = target_cursor;
+  stem.x1 = stem.x0 + Min(rect_width(stem), outline_thickness);
+  nasr_draw_cursor_trail(app, &nasr_cursor_trail, view_id, buffer, text_layout_id, cursor_pos, stem, frame_info, cursor_color, rect_width(target_cursor));
+  if(mark_pos != cursor_pos){
+   stem = target_mark;
+   stem.x1 = stem.x0 + Min(rect_width(stem), outline_thickness);
+   nasr_draw_cursor_trail(app, &nasr_mark_trail, view_id, buffer, text_layout_id, mark_pos, stem, frame_info, mark_color, rect_width(target_mark));
+  }else{ nasr_mark_trail.view = 0; }
  }
+ if(trails & NasrTrail_Legacy){
+  if(is_active_view){
+   nasr_legacy_cursor_trails(app, frame_info, view_rect, text_layout_get_visible_range(app, text_layout_id),
+                            cursor_pos, mark_pos, &target_cursor, &target_mark);
+   mark_trail = global_last_mark_rect;
+  }
+  Rect_f32 cursor_trail = is_active_view ? global_last_cursor_rect : target_cursor;
+  draw_cursor_symbol(app, cursor_trail, roundness, outline_thickness, cursor_color, cursor_type);
+ }else if(is_active_view){
+  global_last_cursor_rect = global_cursor_rect = target_cursor;
+  global_last_mark_rect = global_mark_rect = target_mark;
  }
+ draw_cursor_symbol(app, target_cursor, roundness, outline_thickness, cursor_color, cursor_type);
 
- // NOTE(rjf): Draw cursor.
- // trails only animate in the active view; inactive views draw the cursor in place
- Rect_f32 cursor_trail = target_cursor;
- Rect_f32 mark_trail   = target_mark;
- {
- if(is_active_view)
- {
-
- if(cursor_pos < visible_range.start || cursor_pos > visible_range.end)
- {
- f32 width = target_cursor.x1 - target_cursor.x0;
- target_cursor.x0 = view_rect.x0;
- target_cursor.x1 = target_cursor.x0 + width;
- }
-
- cursor_trail = DoTheCursorInterpolation(app, frame_info, &global_cursor_rect,
- &global_last_cursor_rect, target_cursor);
-
-
- if(mark_pos > visible_range.end)
- {
- target_mark.x0 = 0;
- target_mark.y0 = view_rect.y1;
- target_mark.y1 = view_rect.y1;
- }
-
- if(mark_pos < visible_range.start || mark_pos > visible_range.end)
- {
- f32 width = target_mark.x1 - target_mark.x0;
- target_mark.x0 = view_rect.x0;
- target_mark.x1 = target_mark.x0 + width;
- }
-
- mark_trail = DoTheCursorInterpolation(app, frame_info, &global_mark_rect, &global_last_mark_rect,
- target_mark);
- }
-
- // NOTE(rjf): Draw main cursor.
- {
- C4_RenderCursorSymbolThingy(app, cursor_trail, roundness, outline_thickness, cursor_color, cursor_type);
- C4_RenderCursorSymbolThingy(app, target_cursor, roundness, outline_thickness, cursor_color, cursor_type);
- }
-
- // NOTE(rjf): GLOW IT UP
  for(int glow = 0; glow < 20; ++glow)
  {
  f32 alpha = 0.1f - (glow*0.015f);
@@ -543,7 +454,7 @@ internal int BitOffset(u32 value) {
  glow_rect.y0 -= glow;
  glow_rect.x1 += glow;
  glow_rect.y1 += glow;
- C4_RenderCursorSymbolThingy(app, glow_rect, roundness + glow*0.7f, 2.f,
+ draw_cursor_symbol(app, glow_rect, roundness + glow*0.7f, 2.f,
  fcolor_resolve(fcolor_change_alpha(fcolor_argb(cursor_color), alpha)), cursor_type);
  }
  else
@@ -554,89 +465,19 @@ internal int BitOffset(u32 value) {
 
  }
 
- // note(nasr): changed the parameter from .5 to .75
- // paint_text_color_pos(app, text_layout_id, cursor_pos,
- // fcolor_id(defcolor_at_cursor));
- C4_RenderCursorSymbolThingy(app, mark_trail, roundness, outline_thickness,
- fcolor_resolve(fcolor_change_alpha(fcolor_argb(mark_color), 0.75f)), mark_type);
- C4_RenderCursorSymbolThingy(app, target_mark, roundness, outline_thickness,
- fcolor_resolve(fcolor_change_alpha(fcolor_argb(mark_color), 0.75f)), mark_type);
+ if(trails & NasrTrail_Legacy){
+  draw_cursor_symbol(app, mark_trail, roundness, outline_thickness,
+   fcolor_resolve(fcolor_change_alpha(fcolor_argb(mark_color), 0.75f)), mark_type);
  }
+ draw_cursor_symbol(app, target_mark, roundness, outline_thickness,
+ fcolor_resolve(fcolor_change_alpha(fcolor_argb(mark_color), 0.75f)), mark_type);
  }
 
  draw_set_clip(app, clip);
  }
 
- internal b32
- F4_Cursor_DrawHighlightRange(Application_Links *app, View_ID view_id,
- Buffer_ID buffer, Text_Layout_ID text_layout_id,
- f32 roundness)
- {
- b32 has_highlight_range = false;
- Managed_Scope scope = view_get_managed_scope(app, view_id);
- Buffer_ID *highlight_buffer = scope_attachment(app, scope, view_highlight_buffer, Buffer_ID);
- if (*highlight_buffer != 0){
- if (*highlight_buffer != buffer){
- view_disable_highlight_range(app, view_id);
- }
- else{
- has_highlight_range = true;
- Managed_Object *highlight = scope_attachment(app, scope, view_highlight_range, Managed_Object);
- Marker marker_range[2];
- if (managed_object_load_data(app, *highlight, 0, 2, marker_range)){
- Range_i64 range = Ii64(marker_range[0].pos, marker_range[1].pos);
- draw_character_block(app, text_layout_id, range, roundness,
- fcolor_id(defcolor_highlight));
- paint_text_color_fcolor(app, text_layout_id, range, fcolor_id(defcolor_at_highlight));
- }
- }
- }
- return(has_highlight_range);
- }
-
- function void
- F4_Cursor_RenderNotepadStyle(Application_Links *app, View_ID view_id, b32 is_active_view,
- Buffer_ID buffer, Text_Layout_ID text_layout_id,
- f32 roundness, f32 outline_thickness, Frame_Info frame_info)
- {
- Rect_f32 view_rect = view_get_screen_rect(app, view_id);
- b32 has_highlight_range = draw_highlight_range(app, view_id, buffer, text_layout_id, roundness);
- if(!has_highlight_range)
- {
- i64 cursor_pos = view_get_cursor_pos(app, view_id);
- i64 mark_pos = view_get_mark_pos(app, view_id);
-
- if (cursor_pos != mark_pos)
- {
- Range_i64 range = Ii64(cursor_pos, mark_pos);
- draw_character_block(app, text_layout_id, range, roundness, fcolor_id(defcolor_highlight));
- paint_text_color_fcolor(app, text_layout_id, range, fcolor_id(defcolor_at_highlight));
- }
-
- // NOTE(rjf): Draw cursor
- {
- ARGB_Color cursor_color = F4_GetColor(app, ColorCtx_Cursor(0, GlobalKeybindingMode));
- ARGB_Color ghost_color = fcolor_resolve(fcolor_change_alpha(fcolor_argb(cursor_color), 0.5f));
- Rect_f32 rect = text_layout_character_on_screen(app, text_layout_id, cursor_pos);
- rect.x1 = rect.x0 + outline_thickness;
- if(rect.x0 < view_rect.x0)
- {
- rect.x0 = view_rect.x0;
- rect.x1 = view_rect.x0 + outline_thickness;
- }
-
- if(is_active_view)
- {
- DoTheCursorInterpolation(app, frame_info, &global_cursor_rect, &global_last_cursor_rect, rect);
- }
- draw_rectangle(app, global_last_cursor_rect, roundness, ghost_color); // last drawn trail
- draw_rectangle(app, rect, roundness, cursor_color);
- }
- }
- }
-
  // NOTE(nasr): selection bar. a thin bar down the left edge of the text region spanning the
- // cursor..mark lines. uses the interpolated rects so it follows the cursor trail; an
+ // cursor..mark lines. uses the current cursor and mark rectangles; an
  // off-screen end runs to the edge of the region.
  static void
  F4_HighlightCursorMarkRange(Application_Links *app, View_ID view_id, Text_Layout_ID text_layout_id, Rect_f32 region)
@@ -651,7 +492,10 @@ internal int BitOffset(u32 value) {
  f32 y0 = Min(global_last_cursor_rect.y0, global_last_mark_rect.y0);
  f32 y1 = Max(global_last_cursor_rect.y1, global_last_mark_rect.y1);
  if(Min(cursor_pos, mark_pos) < visible.first){ y0 = region.y0; }
- if(Max(cursor_pos, mark_pos) >= visible.one_past_last){ y1 = region.y1; }
+ // NOTE(nasr): the end-of-buffer position equals one_past_last when the end of the file is on
+ // screen, so nothing is below the screen then (otherwise the bar ran to the bottom at EOF)
+ b32 end_visible = (visible.one_past_last >= buffer_get_size(app, view_get_buffer(app, view_id, Access_Always)));
+ if(!end_visible && Max(cursor_pos, mark_pos) >= visible.one_past_last){ y1 = region.y1; }
 
  draw_rectangle(app, Rf32(region.x0, y0, region.x0 + 4.f, y1), 3.f,
  fcolor_resolve(fcolor_change_alpha(fcolor_id(defcolor_comment), 0.5f)));
@@ -665,14 +509,14 @@ internal int BitOffset(u32 value) {
  // selection bar, between the view edge and the cursor, so you can see where it began.
  function void
  F4_RenderMarkAnnotation(Application_Links *app, View_ID view_id, Buffer_ID buffer,
- Text_Layout_ID text_layout_id, Rect_f32 region, Face_ID face_id)
+ Text_Layout_ID text_layout_id, Rect_f32 region)
  {
  ProfileScope(app, "[Fleury] Mark Annotation");
 
  i64 mark_pos = view_get_mark_pos(app, view_id);
  Range_i64 visible = text_layout_get_visible_range(app, text_layout_id);
  b32 above = (mark_pos < visible.first);
- b32 below = (mark_pos >= visible.one_past_last);
+ b32 below = (mark_pos >= visible.one_past_last && visible.one_past_last < buffer_get_size(app, buffer));
  if(!above && !below){ return; }
 
  Scratch_Block scratch(app);
@@ -680,21 +524,25 @@ internal int BitOffset(u32 value) {
  String_Const_u8 text = string_skip_chop_whitespace(push_buffer_line(app, scratch, buffer, line));
  if(text.size == 0){ return; }
 
+ Face_ID face_id = byp_get_annotation_face(app);
  Face_Metrics metrics = get_face_metrics(app, face_id);
  f32 span0 = (above ? region.y0 : global_last_cursor_rect.y1);
  f32 span1 = (above ? global_last_cursor_rect.y0 : region.y1);
  if(span1 - span0 < 2.f*metrics.line_height){ return; }
 
  // NOTE(nasr): with delta (0,1) the glyphs are rotated a quarter turn clockwise and their
- // height extends to the left of the draw point, so the point sits one line height right of the bar
+ // height extends to the left of the draw point. Drawn along the right edge: on the left it sat on
+ // top of the first two columns of every line. The strip behind it keeps it readable over long lines
  f32 text_len = get_string_advance(app, face_id, text);
  Vec2_f32 p = {};
- p.x = region.x0 + 6.f + metrics.line_height;
+ p.x = region.x1 - 4.f;
  p.y = (above ? span0 + 4.f : Max(span0 + 4.f, span1 - 4.f - text_len));
 
- Rect_f32 text_clip = Rf32(region.x0, span0, p.x + 2.f, span1);
+ Rect_f32 text_clip = Rf32(p.x - metrics.line_height - 4.f, span0, region.x1, span1);
  Rect_f32 clip = draw_set_clip(app, text_clip);
  draw_set_clip(app, rect_intersect(text_clip, clip));
+ Rect_f32 strip = Rf32(p.x - metrics.line_height - 2.f, p.y - 2.f, p.x + 2.f, p.y + text_len + 2.f);
+ draw_rectangle(app, strip, 0.f, fcolor_resolve(fcolor_id(defcolor_back)));
  ARGB_Color color = fcolor_resolve(fcolor_change_alpha(fcolor_id(defcolor_comment), 0.5f));
  draw_string_oriented(app, face_id, color, text, p, 0, V2f32(0.f, 1.f));
  draw_set_clip(app, clip);
@@ -784,79 +632,6 @@ internal int BitOffset(u32 value) {
  }
 
  function void
- vim_draw_filebar(Application_Links *app, View_ID view_id, Buffer_ID buffer, Frame_Info frame_info, Face_ID face_id, Rect_f32 bar){
- Scratch_Block scratch(app);
- String_Const_u8 unique_name = push_buffer_unique_name(app, scratch, buffer);
-
- nasr_draw_rect(app, bar, 0.f, fcolor_resolve(fcolor_id(defcolor_bar)));
-
- f32 char_wid = get_face_metrics(app, face_id).normal_advance;
- Rect_f32 title_rect = bar;
- // NOTE(nasr): padding for the title rect
- // just like byp mentioned in the 4coder server
- f32 title_pad = 1.f*char_wid;
- title_rect.x1 = (f32)(bar.x0 + title_pad + char_wid*unique_name.size + title_pad);
- nasr_draw_rect(app, title_rect, 0.f, fcolor_resolve(fcolor_id(defcolor_vim_filebar_pop)));
-
- Rect_f32 triangle_rect = title_rect;
- f32 radius_fudge = 0.f;
- triangle_rect.x0 = title_rect.x1 - radius_fudge*char_wid;
- triangle_rect.x1 = title_rect.x1 + radius_fudge*char_wid;
- nasr_draw_rect(app, triangle_rect, radius_fudge*char_wid, fcolor_resolve(fcolor_id(defcolor_vim_filebar_pop)));
-
- FColor base_color = fcolor_id(defcolor_base);
- FColor pop2_color = fcolor_id(defcolor_pop2);
-
- i64 cursor_position = view_get_cursor_pos(app, view_id);
- Buffer_Cursor cursor = view_compute_cursor(app, view_id, seek_pos(cursor_position));
-
- u8 space[5];
- String_u8 str = Su8(space, 0, 4);
-
- Managed_Scope scope = buffer_get_managed_scope(app, buffer);
- Line_Ending_Kind *eol_kind = scope_attachment(app, scope, buffer_eol_setting, Line_Ending_Kind);
- switch(*eol_kind){
- case LineEndingKind_Binary:{ string_append(&str, string_u8_litexpr("bin"));  } break;
- case LineEndingKind_LF:    { string_append(&str, string_u8_litexpr("lf"));   } break;
- case LineEndingKind_CRLF:  { string_append(&str, string_u8_litexpr("crlf")); } break;
- }
-
-
- Vec2_f32 p = V2f32(title_rect.x1 + 4.5f*char_wid, bar.y0 + 3.f);
- p = draw_string(app, face_id, str.string, p, base_color);
-
- str = Su8(space, 0, 5);
- Dirty_State dirty = buffer_get_dirty_state(app, buffer);
- if(dirty != 0){
- string_append(&str, string_u8_litexpr(" ["));
- if(HasFlag(dirty, DirtyState_UnsavedChanges))
- string_append(&str, string_u8_litexpr("+"));
- if(HasFlag(dirty, DirtyState_UnloadedChanges))
- string_append(&str, string_u8_litexpr("!"));
- string_append(&str, string_u8_litexpr("]"));
- draw_string(app, face_id, str.string, p, pop2_color);
- }
-
- p.x = Max(p.x + 5.f*char_wid, bar.x1 - char_wid*15.f);
- draw_string(app, face_id, push_stringf(scratch, "%d,%d", cursor.line, cursor.col), p, base_color);
-
- p.x = bar.x0 + title_pad;
- draw_string(app, face_id, unique_name, p, base_color);
-
- p.x = bar.x1 - char_wid*3.5f;
- i64 buffer_size = buffer_get_size(app, buffer);
- String_Const_u8 PosText;
- if(cursor_position == 0){
- PosText = string_u8_litexpr("Top");
- }else if(cursor_position ==  buffer_size){
- PosText = string_u8_litexpr("Bot");
- }else{
- PosText = push_stringf(scratch, "%d%%", i64(100.f*cursor_position/(buffer_size)));
- }
- draw_string(app, face_id, PosText, p, base_color);
- }
-
- function void
  vim_draw_search_highlight(Application_Links *app, View_ID view, Buffer_ID buffer, Text_Layout_ID text_layout_id, f32 roundness){
  String_u8 *pattern = &vim_registers.search.data;
  if(pattern->size == 0){ return; }
@@ -906,7 +681,7 @@ internal int BitOffset(u32 value) {
   }
  }
 
- F4_Cursor_RenderEmacsStyle(app, view, is_active_view, buffer, text_layout_id, roundness, thickness, frame_info);
+ draw_cursor_and_mark(app, view, is_active_view, buffer, text_layout_id, roundness, thickness, frame_info);
  }
 
  function void
@@ -921,25 +696,6 @@ internal int BitOffset(u32 value) {
  vim_draw_cursor(app, view, is_active_view, buffer, text_layout_id, cursor_roundness, mark_thickness, frame_info);
  draw_string(app, get_face_id(app, 0), string_u8_litexpr("\""), cursor_rect.p0, fcolor_id(defcolor_text_default));
  }
- }
-
- function Rect_f32
- vim_draw_query_bars(Application_Links *app, Rect_f32 region, View_ID view_id, Face_ID face_id){
- Face_Metrics face_metrics = get_face_metrics(app, face_id);
- f32 line_height = face_metrics.line_height;
-
- Query_Bar *space[32];
- Query_Bar_Ptr_Array query_bars = {};
- query_bars.ptrs = space;
- if(get_active_query_bars(app, view_id, ArrayCount(space), &query_bars)){
- foreach(i,query_bars.count){
- Rect_f32_Pair pair = layout_query_bar_on_bot(region, line_height, 1);
- nasr_draw_rect(app, pair.max, 0.f, fcolor_resolve(fcolor_id(defcolor_back)));
- draw_query_bar(app, query_bars.ptrs[i], face_id, pair.max);
- region = pair.min;
- }
- }
- return region;
  }
 
  function Rect_f32_Pair
@@ -1150,55 +906,31 @@ internal int BitOffset(u32 value) {
  draw_string(app, face_id, bot_string, bot_left, finalize_color(defcolor_text_default, 0));
  }
 
- if(vim_lister_view_id == 0){
- /// NOTE(BYP): This is kinda a hacky pseudo-view
- if(rect_height(back_rect) > 0.f){
- Vim_Buffer_Peek_Entry *entry = vim_buffer_peek_list + vim_buffer_peek_index;
+ if(vim_lister_view_id == 0 && rect_height(back_rect) > 0.f){
+ Vim_Peek_Layout peek = vim_peek_layout(app, back_rect);
+ Vim_Buffer_Peek_Entry *entry = &vim_buffer_peek_list[vim_buffer_peek_index];
  Buffer_Identifier buffer_iden = entry->buffer_id;
- Buffer_ID buffer = buffer_identifier_to_id(app, buffer_iden);
 
- // NOTE(nasr): title strip at the top of the peek; stays visible when the peek is hidden
- Rect_f32_Pair header_pair = rect_split_top_bottom(back_rect, nasr_vim_peek_header_height(app));
- Rect_f32 header_rect = header_pair.a;
- nasr_draw_rect(app, header_rect, 0.f, fcolor_resolve(fcolor_id(defcolor_margin)));
- nasr_draw_rect(app, rect_split_top_bottom(header_rect, 2.f).a, 0.f, fcolor_resolve(get_item_margin_color(UIHighlight_Active)));
- {
- Rect_f32 prev_clip = draw_set_clip(app, header_rect);
- Vec2_f32 p = {header_rect.x0 + 8.f, header_rect.y0 + 4.f};
+ nasr_draw_rect(app, peek.header, 0.f, fcolor_resolve(fcolor_id(defcolor_margin)));
+ nasr_draw_rect(app, rect_split_top_bottom(peek.header, 2.f).a, 0.f, fcolor_resolve(get_item_margin_color(UIHighlight_Active)));
+ Rect_f32 prev_clip = draw_set_clip(app, peek.header);
+ Vec2_f32 p = {peek.header.x0 + 8.f, peek.header.y0 + 4.f};
  draw_string(app, face_id, SCu8((u8 *)buffer_iden.name, buffer_iden.name_len), p, finalize_color(defcolor_text_default, 0));
  draw_set_clip(app, prev_clip);
- }
- back_rect = header_pair.b;
- }
- // NOTE(nasr): draw the peek contents even when collapsed, so the first lines stay visible
- if(rect_height(back_rect) > 0.f){
- Vim_Buffer_Peek_Entry *entry = vim_buffer_peek_list + vim_buffer_peek_index;
- Buffer_Identifier buffer_iden = entry->buffer_id;
+
+ Rect_f32 body = back_rect;
+ body.y0 = peek.header.y1;
+ nasr_draw_rect(app, body, 0.f, back_color);
+ nasr_draw_rect(app, peek.border, 0.f, fcolor_resolve(get_item_margin_color(UIHighlight_Active)));
  Buffer_ID buffer = buffer_identifier_to_id(app, buffer_iden);
-
- f32 ratio_diff = entry->nxt_ratio - entry->cur_ratio;
- entry->cur_ratio += ratio_diff*frame_info.animation_dt*20.f;
-
- Buffer_Point buffer_point = {};
- i64 line_count = buffer_get_line_count(app, buffer);
- //buffer_point.line_number = i64(entry->cur_ratio*(line_count+1) - rect_height(back_rect)/line_height);
- buffer_point.pixel_shift.y = line_height*entry->cur_ratio*(line_count+1) - rect_height(back_rect);
- if(!vim_show_buffer_peek){ buffer_point.pixel_shift.y = 0.f; }
-
- FColor peek_back_color = fcolor_id(defcolor_back);
- nasr_draw_rect(app, back_rect, 0.f, fcolor_resolve(peek_back_color));
- Rect_f32_Pair pair = rect_split_top_bottom_neg(back_rect, 4.f);
- nasr_draw_rect(app, pair.b, 0.f, fcolor_resolve(get_item_margin_color(UIHighlight_Active)));
- back_rect = rect_split_left_right(pair.a, 4.f).b;
- Rect_f32 prev_clip = draw_set_clip(app, back_rect);
-
- Text_Layout_ID text_layout_id = text_layout_create(app, buffer, back_rect, buffer_point);
+ if(buffer && rect_width(peek.content) > 0.f && rect_height(peek.content) > 0.f){
+ Buffer_Point point = vim_peek_render_point(app, entry, buffer, peek.content, frame_info.animation_dt);
+ prev_clip = draw_set_clip(app, peek.content);
+ Text_Layout_ID text_layout_id = text_layout_create(app, buffer, peek.content, point);
  Range_i64 visible_range = text_layout_get_visible_range(app, text_layout_id);
-
  paint_text_color_fcolor(app, text_layout_id, visible_range, fcolor_id(defcolor_text_default));
  paint_fade_ranges(app, text_layout_id, buffer);
  draw_text_layout_default(app, text_layout_id);
-
  text_layout_free(app, text_layout_id);
  draw_set_clip(app, prev_clip);
  }

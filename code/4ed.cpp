@@ -335,15 +335,32 @@ App_Init_Sig(app_init){
 
 App_Step_Sig(app_step){
     Models *models = (Models*)base_ptr;
-    
+
+#if defined(FCODER_BENCHMARK)
+    Frame_Benchmark_Sample *sample = target->benchmark;
+    u64 benchmark_start = sample ? system_now_time() : 0;
+#endif
     Mutex_Lock file_order_lock(models->working_set.mutex);
+#if defined(FCODER_BENCHMARK)
+    if (sample){
+        u64 lock_end = system_now_time();
+        sample->mutex_wait += lock_end - benchmark_start;
+        benchmark_start = lock_end;
+    }
+#endif
     Scratch_Block scratch(tctx);
     
     models->next_animate_delay = max_u32;
     models->animate_next_frame = false;
     
     // NOTE(allen): per-frame update of models state
+#if defined(FCODER_BENCHMARK)
+    u64 arena_start = sample ? system_now_time() : 0;
+#endif
     begin_frame(target, &models->font_set);
+#if defined(FCODER_BENCHMARK)
+    if (sample){ sample->arena_reset += system_now_time() - arena_start; }
+#endif
     models->target = target;
     models->input = input;
     
@@ -677,6 +694,9 @@ App_Step_Sig(app_step){
     }
     
     linalloc_clear(&models->virtual_event_arena);
+#if defined(FCODER_BENCHMARK)
+    if (sample){ sample->input = system_now_time() - benchmark_start - sample->arena_reset; }
+#endif
     models->free_virtual_event = 0;
     models->first_virtual_event = 0;
     models->last_virtual_event = 0;
@@ -698,6 +718,9 @@ App_Step_Sig(app_step){
     if (!input->first_step){
         u64 elapsed_useconds = now_usecond_stamp - models->last_render_usecond_stamp;
         literal_dt = (f32)((f64)(elapsed_useconds)/1000000.f);
+#if defined(FCODER_BENCHMARK)
+        if (sample){ literal_dt = input->dt; }
+#endif
     }
     models->last_render_usecond_stamp = now_usecond_stamp;
     f32 animation_dt = 0.f;
@@ -752,9 +775,16 @@ App_Step_Sig(app_step){
         app.tctx = tctx;
         app.cmd_context = models;
         
+#if defined(FCODER_BENCHMARK)
+        u64 tick_start = sample ? system_now_time() : 0;
+#endif
         if (models->tick != 0){
             models->tick(&app, frame);
         }
+#if defined(FCODER_BENCHMARK)
+        u64 render_start = sample ? system_now_time() : 0;
+        if (sample){ sample->tick = render_start - tick_start; }
+#endif
         
         begin_render_section(target, models->frame_counter, literal_dt, animation_dt);
         models->in_render_mode = true;
@@ -780,6 +810,9 @@ App_Step_Sig(app_step){
         
         models->in_render_mode = false;
         end_render_section(target);
+#if defined(FCODER_BENCHMARK)
+        if (sample){ sample->render_build = system_now_time() - render_start; }
+#endif
     }
     
     // TODO(allen): This is dumb. Let's rethink view cleanup strategy.

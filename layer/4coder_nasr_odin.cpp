@@ -20,8 +20,8 @@
 //     NAME :: value / X : T : v        Global     (untyped or typed constants, multi-name A, B :: ...)
 //     name : T = v / name := v         Global     (file scope, including top-level when/foreign blocks)
 //
-// Dispatch (which lexer / indexer a buffer gets) is nasr_buffer_is_odin, used from the default
-// hooks (full lex, incremental relex, code index tick).
+// Dispatch (which lexer / indexer a buffer gets) is in 4coder_nasr_language.cpp (nasr_buffer_lexer
+// and friends), used from the default hooks (full lex, incremental relex, code index tick).
 
 struct Nasr_Odin_Keyword{
  String_Const_u8 str;
@@ -141,125 +141,12 @@ global Nasr_Odin_Keyword nasr_odin_keywords[] = {
 };
 
 function b32
-nasr_odin_is_binary(u8 c){
- return(c == '0' || c == '1');
-}
-
-function b32
-nasr_odin_is_octal(u8 c){
- return('0' <= c && c <= '7');
-}
-
-function b32
-nasr_odin_is_digit(u8 c){
- return('0' <= c && c <= '9');
-}
-
-function b32
 nasr_odin_is_dozenal(u8 c){
- return(nasr_odin_is_digit(c) || c == 'a' || c == 'b' || c == 'A' || c == 'B');
-}
-
-function b32
-nasr_odin_is_hex(u8 c){
- return(nasr_odin_is_digit(c) || ('a' <= c && c <= 'f') || ('A' <= c && c <= 'F'));
-}
-
-function b32
-nasr_odin_is_ascii_ident(u8 c){
- return(character_is_alpha(c) || nasr_odin_is_digit(c));
-}
-
-// Decode one UTF-8 codepoint starting at s[i]. Invalid sequences return 0xFFFD with length 1.
-function u32
-nasr_odin_utf8_decode(u8 *s, i64 i, i64 n, i32 *out_len){
- u8 b0 = s[i];
- if (b0 < 0x80){
-  *out_len = 1;
-  return(b0);
- }
- if ((b0 & 0xE0) == 0xC0 && i + 1 < n){
-  u8 b1 = s[i + 1];
-  if ((b1 & 0xC0) == 0x80){
-   u32 cp = ((u32)(b0 & 0x1F) << 6) | (u32)(b1 & 0x3F);
-   if (cp >= 0x80){
-    *out_len = 2;
-    return(cp);
-   }
-  }
- }
- else if ((b0 & 0xF0) == 0xE0 && i + 2 < n){
-  u8 b1 = s[i + 1], b2 = s[i + 2];
-  if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80){
-   u32 cp = ((u32)(b0 & 0x0F) << 12) | ((u32)(b1 & 0x3F) << 6) | (u32)(b2 & 0x3F);
-   if (cp >= 0x800 && !(cp >= 0xD800 && cp <= 0xDFFF)){
-    *out_len = 3;
-    return(cp);
-   }
-  }
- }
- else if ((b0 & 0xF8) == 0xF0 && i + 3 < n){
-  u8 b1 = s[i + 1], b2 = s[i + 2], b3 = s[i + 3];
-  if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80){
-   u32 cp = ((u32)(b0 & 0x07) << 18) | ((u32)(b1 & 0x3F) << 12) |
-            ((u32)(b2 & 0x3F) << 6)  | (u32)(b3 & 0x3F);
-   if (cp >= 0x10000 && cp <= 0x10FFFF){
-    *out_len = 4;
-    return(cp);
-   }
-  }
- }
- *out_len = 1;
- return(0xFFFD);
-}
-
-// Unicode letter check for non-ASCII identifier characters (rejects BOM, NBSP, smart quotes,
-// dashes, box drawing, emojis/symbols, and invalid UTF-8).
-function b32
-nasr_odin_is_unicode_letter(u32 cp){
- if (cp < 0x80){ return(character_is_alpha((u8)cp)); }
- if (cp >= 0x00C0 && cp <= 0x02FF){ return(cp != 0x00D7 && cp != 0x00F7); } // Latin-1..Spacing Modifiers
- if (cp >= 0x0370 && cp <= 0x1FFF){ return(cp != 0x037E); }                 // Greek, Cyrillic, Armenian, Hebrew, Arabic, Indic, etc.
- if (cp >= 0x3040 && cp <= 0x31FF){ return(true); }                         // Hiragana, Katakana, Bopomofo, Hangul Compat
- if (cp >= 0x3400 && cp <= 0x4DBF){ return(true); }                         // CJK Extension A
- if (cp >= 0x4E00 && cp <= 0x9FFF){ return(true); }                         // CJK Unified Ideographs
- if (cp >= 0xAC00 && cp <= 0xD7AF){ return(true); }                         // Hangul Syllables
- if (cp >= 0xF900 && cp <= 0xFAFF){ return(true); }                         // CJK Compatibility Ideographs
- return(false);
-}
-
-function b32
-nasr_odin_is_unicode_ident_cont(u32 cp){
- if (cp < 0x80){ return(nasr_odin_is_ascii_ident((u8)cp)); }
- if (nasr_odin_is_unicode_letter(cp)){ return(true); }
- if (cp >= 0x0300 && cp <= 0x036F){ return(true); } // Combining Diacritical Marks
- return(false);
-}
-
-function b32
-nasr_odin_is_ident_start_at(u8 *s, i64 i, i64 n, i32 *out_len){
- if (i >= n){ *out_len = 0; return(false); }
- if (s[i] < 0x80){
-  *out_len = 1;
-  return(character_is_alpha(s[i]));
- }
- u32 cp = nasr_odin_utf8_decode(s, i, n, out_len);
- return(nasr_odin_is_unicode_letter(cp));
-}
-
-function b32
-nasr_odin_is_ident_at(u8 *s, i64 i, i64 n, i32 *out_len){
- if (i >= n){ *out_len = 0; return(false); }
- if (s[i] < 0x80){
-  *out_len = 1;
-  return(nasr_odin_is_ascii_ident(s[i]));
- }
- u32 cp = nasr_odin_utf8_decode(s, i, n, out_len);
- return(nasr_odin_is_unicode_ident_cont(cp));
+ return(lex_is_digit(c) || c == 'a' || c == 'b' || c == 'A' || c == 'B');
 }
 
 function void
-nasr_lex_odin_init(Nasr_Odin_Lex_State *state, String_Const_u8 text, b32 at_buffer_start){
+nasr_lex_odin_init(Text_Lex_State *state, String_Const_u8 text, b32 at_buffer_start){
  state->s = text.str;
  state->n = (i64)text.size;
  state->i = 0;
@@ -270,7 +157,7 @@ nasr_lex_odin_init(Nasr_Odin_Lex_State *state, String_Const_u8 text, b32 at_buff
 }
 
 function b32
-nasr_lex_odin_breaks(Arena *arena, Token_List *list, Nasr_Odin_Lex_State *state, u64 max){
+nasr_lex_odin_breaks(Arena *arena, Token_List *list, Text_Lex_State *state, u64 max){
  u8 *s = state->s;
  i64 n = state->n;
  i64 i = state->i;
@@ -336,10 +223,10 @@ nasr_lex_odin_breaks(Arena *arena, Token_List *list, Nasr_Odin_Lex_State *state,
     token.kind = TokenBaseKind_Preprocessor;
     token.sub_kind = TokenCppKind_KeywordGeneric;
    }
-   else if (nasr_odin_is_ident_start_at(s, i + 1, n, &id_len)){
+   else if (lex_is_ident_start_at(s, i + 1, n, &id_len)){
     // Directive: #load, #partial, #force_inline, #type, #assert, ...
     i += 1 + id_len;
-    while (nasr_odin_is_ident_at(s, i, n, &id_len)){ i += id_len; }
+    while (lex_is_ident_at(s, i, n, &id_len)){ i += id_len; }
     token.kind = TokenBaseKind_Preprocessor;
     token.sub_kind = TokenCppKind_KeywordGeneric;
    }
@@ -387,19 +274,19 @@ nasr_lex_odin_breaks(Arena *arena, Token_List *list, Nasr_Odin_Lex_State *state,
      i += 2;
      if (esc == 'x'){
       for (i32 d = 0; d < 2; d += 1){
-       if (i < n && nasr_odin_is_hex(s[i])){ i += 1; }
+       if (i < n && lex_is_hex(s[i])){ i += 1; }
        else{ valid = false; break; }
       }
      }
      else if (esc == 'u'){
       for (i32 d = 0; d < 4; d += 1){
-       if (i < n && nasr_odin_is_hex(s[i])){ i += 1; }
+       if (i < n && lex_is_hex(s[i])){ i += 1; }
        else{ valid = false; break; }
       }
      }
      else if (esc == 'U'){
       for (i32 d = 0; d < 8; d += 1){
-       if (i < n && nasr_odin_is_hex(s[i])){ i += 1; }
+       if (i < n && lex_is_hex(s[i])){ i += 1; }
        else{ valid = false; break; }
       }
      }
@@ -415,7 +302,7 @@ nasr_lex_odin_breaks(Arena *arena, Token_List *list, Nasr_Odin_Lex_State *state,
     }
     else{
      i32 char_len = 1;
-     u32 cp = nasr_odin_utf8_decode(s, i, n, &char_len);
+     u32 cp = lex_utf8_decode(s, i, n, &char_len);
      if (cp == 0xFFFD && char_len == 1 && s[i] >= 0x80){ valid = false; }
      i += char_len;
      rune_count += 1;
@@ -434,7 +321,7 @@ nasr_lex_odin_breaks(Arena *arena, Token_List *list, Nasr_Odin_Lex_State *state,
    token.kind = TokenBaseKind_LiteralString;
    token.sub_kind = TokenCppKind_LiteralStringRaw;
   }
-  else if (nasr_odin_is_digit(c) || (c == '.' && nasr_odin_is_digit(NasrOdinAt(1)))){
+  else if (lex_is_digit(c) || (c == '.' && lex_is_digit(NasrOdinAt(1)))){
    u8 p = (c == '0') ? NasrOdinAt(1) : 0;
    if (c == '0' && (p == 'b' || p == 'B' || p == 'o' || p == 'O' ||
                     p == 'd' || p == 'D' || p == 'z' || p == 'Z' ||
@@ -449,11 +336,11 @@ nasr_lex_odin_breaks(Arena *arena, Token_List *list, Nasr_Odin_Lex_State *state,
      if (d == '_'){ continue; }
      b32 ok = false;
      switch (p){
-      case 'b': case 'B': ok = nasr_odin_is_binary(d); break;
-      case 'o': case 'O': ok = nasr_odin_is_octal(d); break;
-      case 'd': case 'D': ok = nasr_odin_is_digit(d); break;
+      case 'b': case 'B': ok = lex_is_binary(d); break;
+      case 'o': case 'O': ok = lex_is_octal(d); break;
+      case 'd': case 'D': ok = lex_is_digit(d); break;
       case 'z': case 'Z': ok = nasr_odin_is_dozenal(d); break;
-      default:            ok = nasr_odin_is_hex(d); break;
+      default:            ok = lex_is_hex(d); break;
      }
      if (!ok){ break; }
      has_digit = true;
@@ -461,14 +348,14 @@ nasr_lex_odin_breaks(Arena *arena, Token_List *list, Nasr_Odin_Lex_State *state,
     // Only hex floats (0h/0H) accept imaginary/quaternion suffixes among prefixed numbers.
     if (is_hex_float && has_digit && i < n && (s[i] == 'i' || s[i] == 'j' || s[i] == 'k')){
      i32 next_len = 0;
-     if (!nasr_odin_is_ident_at(s, i + 1, n, &next_len)){
+     if (!lex_is_ident_at(s, i + 1, n, &next_len)){
       i += 1;
      }
     }
     // Trailing invalid digits/letters (e.g. 0b102, 0o89, 0zcd, 0x10i) flag a lex error.
-    if (i < n && nasr_odin_is_ascii_ident(s[i])){
+    if (i < n && lex_is_ascii_ident(s[i])){
      valid = false;
-     for (; i < n && nasr_odin_is_ascii_ident(s[i]); i += 1);
+     for (; i < n && lex_is_ascii_ident(s[i]); i += 1);
     }
     if (has_digit && valid){
      if (is_hex_float){
@@ -483,26 +370,26 @@ nasr_lex_odin_breaks(Arena *arena, Token_List *list, Nasr_Odin_Lex_State *state,
    }
    else{
     b32 is_float = false;
-    for (; i < n && (nasr_odin_is_digit(s[i]) || s[i] == '_'); i += 1);
+    for (; i < n && (lex_is_digit(s[i]) || s[i] == '_'); i += 1);
     // "1..<5" / "1..=5" / "1..5" is a range, not a float
     if (i < n && s[i] == '.' && NasrOdinAt(1) != '.'){
      is_float = true;
      i += 1;
-     for (; i < n && (nasr_odin_is_digit(s[i]) || s[i] == '_'); i += 1);
+     for (; i < n && (lex_is_digit(s[i]) || s[i] == '_'); i += 1);
     }
     if (i < n && (s[i] == 'e' || s[i] == 'E')){
      i64 k = i + 1;
      if (k < n && (s[k] == '+' || s[k] == '-')){ k += 1; }
-     if (k < n && nasr_odin_is_digit(s[k])){
+     if (k < n && lex_is_digit(s[k])){
       is_float = true;
       i = k;
-      for (; i < n && (nasr_odin_is_digit(s[i]) || s[i] == '_'); i += 1);
+      for (; i < n && (lex_is_digit(s[i]) || s[i] == '_'); i += 1);
      }
     }
     // imaginary / quaternion suffix on decimal integer or float
     if (i < n && (s[i] == 'i' || s[i] == 'j' || s[i] == 'k')){
      i32 next_len = 0;
-     if (!nasr_odin_is_ident_at(s, i + 1, n, &next_len)){
+     if (!lex_is_ident_at(s, i + 1, n, &next_len)){
       is_float = true;
       i += 1;
      }
@@ -513,9 +400,9 @@ nasr_lex_odin_breaks(Arena *arena, Token_List *list, Nasr_Odin_Lex_State *state,
   }
   else{
    i32 id_len = 0;
-   if (nasr_odin_is_ident_start_at(s, i, n, &id_len)){
+   if (lex_is_ident_start_at(s, i, n, &id_len)){
     i += id_len;
-    while (nasr_odin_is_ident_at(s, i, n, &id_len)){ i += id_len; }
+    while (lex_is_ident_at(s, i, n, &id_len)){ i += id_len; }
     String_Const_u8 lexeme = SCu8(s + start, i - start);
     token.kind = TokenBaseKind_Identifier;
     token.sub_kind = TokenCppKind_Identifier;
@@ -631,7 +518,7 @@ nasr_lex_odin_breaks(Arena *arena, Token_List *list, Nasr_Odin_Lex_State *state,
      default:{
       // Unknown byte or non-identifier Unicode codepoint -> LexError token
       i32 err_len = 1;
-      if (c >= 0x80){ nasr_odin_utf8_decode(s, i, n, &err_len); }
+      if (c >= 0x80){ lex_utf8_decode(s, i, n, &err_len); }
       i += err_len;
      }break;
     }
@@ -663,7 +550,7 @@ nasr_lex_odin_breaks(Arena *arena, Token_List *list, Nasr_Odin_Lex_State *state,
 function Token_List
 nasr_lex_odin(Arena *arena, String_Const_u8 text, b32 at_buffer_start){
  Token_List list = {};
- Nasr_Odin_Lex_State state = {};
+ Text_Lex_State state = {};
  nasr_lex_odin_init(&state, text, at_buffer_start);
  nasr_lex_odin_breaks(arena, &list, &state, max_u64);
  return(list);
@@ -671,11 +558,6 @@ nasr_lex_odin(Arena *arena, String_Const_u8 text, b32 at_buffer_start){
 
 ////////////////////////////////
 // Code index
-
-function b32
-nasr_odin_tok_is(Generic_Parse_State *state, Token *token, char *str){
- return(token != 0 && string_match(string_substring(state->contents, Ii64(token)), SCu8(str)));
-}
 
 // Only whitespace (or a leading UTF-8 BOM on line 1) between the start of the line and the token?
 function b32
@@ -734,9 +616,9 @@ nasr_odin_classify_const_rhs(Code_Index_File *index, Generic_Parse_State *state,
  b32 is_type_directive = false;
  while (r < m){
   if (t[r]->kind == TokenBaseKind_Preprocessor){
-   if (nasr_odin_tok_is(state, t[r], "#type")){ is_type_directive = true; }
-   else if (nasr_odin_tok_is(state, t[r], "#") && r + 1 < m && t[r + 1]->kind == TokenBaseKind_Identifier){
-    if (nasr_odin_tok_is(state, t[r + 1], "type")){ is_type_directive = true; }
+   if (lex_token_matches(state, t[r], "#type")){ is_type_directive = true; }
+   else if (lex_token_matches(state, t[r], "#") && r + 1 < m && t[r + 1]->kind == TokenBaseKind_Identifier){
+    if (lex_token_matches(state, t[r + 1], "type")){ is_type_directive = true; }
     r += 1;
    }
    r += 1;
@@ -749,7 +631,7 @@ nasr_odin_classify_const_rhs(Code_Index_File *index, Generic_Parse_State *state,
  if (r >= m){ return(CodeIndexNote_Global); }
 
  Token *rhs = t[r];
- if (nasr_odin_tok_is(state, rhs, "proc")){
+ if (lex_token_matches(state, rhs, "proc")){
   return(is_type_directive ? CodeIndexNote_Type : CodeIndexNote_Function);
  }
  if (rhs->kind == byp_TokenKind_TypeKeyword || rhs->kind == byp_TokenKind_Primitive ||
@@ -910,17 +792,17 @@ nasr_odin_index(Code_Index_File *index, Generic_Parse_State *state){
   }
 
   if (in_file_scope && paren_depth == 0){
-   if (nasr_odin_tok_is(state, token, "when")){
+   if (lex_token_matches(state, token, "when")){
     pending_scope = NasrOdinScope_When;
     just_closed_when = false;
     continue;
    }
-   if (nasr_odin_tok_is(state, token, "foreign")){
+   if (lex_token_matches(state, token, "foreign")){
     pending_scope = NasrOdinScope_Foreign;
     just_closed_when = false;
     continue;
    }
-   if (just_closed_when && nasr_odin_tok_is(state, token, "else")){
+   if (just_closed_when && lex_token_matches(state, token, "else")){
     pending_scope = NasrOdinScope_When;
     just_closed_when = false;
     continue;
@@ -928,7 +810,7 @@ nasr_odin_index(Code_Index_File *index, Generic_Parse_State *state){
    if (token->kind == byp_TokenKind_TypeKeyword ||
        token->sub_kind == TokenCppKind_Colon ||
        token->sub_kind == TokenCppKind_Eq ||
-       nasr_odin_tok_is(state, token, "import")){
+       lex_token_matches(state, token, "import")){
     pending_scope = NasrOdinScope_Other;
    }
   }
@@ -943,7 +825,7 @@ nasr_odin_index(Code_Index_File *index, Generic_Parse_State *state){
                   prev->kind == TokenBaseKind_StatementClose ||
                   prev->kind == TokenBaseKind_ScopeOpen ||
                   prev->kind == TokenBaseKind_ScopeClose);
-  if (!at_start && prev->kind == TokenBaseKind_Identifier && k >= 2 && nasr_odin_tok_is(state, t[k - 2], "@")){
+  if (!at_start && prev->kind == TokenBaseKind_Identifier && k >= 2 && lex_token_matches(state, t[k - 2], "@")){
    at_start = true;
   }
   if (!at_start && prev->sub_kind == TokenCppKind_ParenCl){
@@ -953,7 +835,7 @@ nasr_odin_index(Code_Index_File *index, Generic_Parse_State *state){
     else if (t[j]->kind == TokenBaseKind_ParentheticalOpen){
      level -= 1;
      if (level == 0){
-      at_start = (j > 0 && nasr_odin_tok_is(state, t[j - 1], "@"));
+      at_start = (j > 0 && lex_token_matches(state, t[j - 1], "@"));
       break;
      }
     }
@@ -1030,10 +912,3 @@ nasr_odin_index(Code_Index_File *index, Generic_Parse_State *state){
  index->note_array = code_index_note_ptr_array_from_list(state->arena, &index->note_list);
 }
 
-////////////////////////////////
-// Dispatch
-
-function b32
-nasr_buffer_is_odin(Application_Links *app, Buffer_ID buffer){
- return(nasr_buffer_language(app, buffer) == NasrLang_Odin);
-}

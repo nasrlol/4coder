@@ -78,11 +78,6 @@ get_command_id(Custom_Command_Function *func){
   return(seek_line_col(location.line, location.column));
   }
 
-  function Buffer_Seek
-  seek_jump(Parsed_Jump jump){
-  return(seek_location(jump.location));
-  }
-
   ////////////////////////////////
 
   View_Context_Block::View_Context_Block(Application_Links *a, View_ID v,
@@ -1824,7 +1819,8 @@ get_command_id(Custom_Command_Function *func){
   view_disable_highlight_range(Application_Links *app, View_ID view){
   Managed_Scope scope = view_get_managed_scope(app, view);
   Managed_Object *highlight = scope_attachment(app, scope, view_highlight_range, Managed_Object);
-  if (*highlight != 0){
+  // NOTE(nasr): null once the view is gone, e.g. it was closed while a search query loop ran on it
+  if (highlight != 0 && *highlight != 0){
   managed_object_free(app, *highlight);
   }
   managed_scope_attachment_erase(app, scope, view_highlight_range);
@@ -1838,6 +1834,7 @@ get_command_id(Custom_Command_Function *func){
   Buffer_ID buffer = view_get_buffer(app, view, Access_Always);
   Managed_Scope scope = view_get_managed_scope(app, view);
   Managed_Object *highlight = scope_attachment(app, scope, view_highlight_range, Managed_Object);
+  if (highlight == 0){ return; } // NOTE(nasr): view is gone
   *highlight = alloc_buffer_markers_on_buffer(app, buffer, 2, &scope);
   Marker markers[2] = {};
   markers[0].pos = range.min;
@@ -2367,14 +2364,18 @@ get_command_id(Custom_Command_Function *func){
 
   Managed_Scope scope = buffer_get_managed_scope(app, buffer);
   Token_Array *tokens = scope_attachment(app, scope, attachment_tokens, Token_Array);
-  if (tokens != 0 && tokens->count > 0){
-  Token_Iterator_Array it = token_iterator_pos(0, tokens, pos);
+  if (tokens != 0 && tokens->tokens != 0 && tokens->count > 0){
+  i64 first = token_index_from_pos(tokens->tokens, tokens->count, pos);
+  i64 step = (scan == Scan_Forward) ? 1 : -1;
+  i64 end = (scan == Scan_Forward) ? tokens->count : -1;
   i32 level = 0;
-  for (;;){
-  Token *token = token_it_read(&it);
+  for (i64 index = first; index != end; index += step){
+  Token *token = tokens->tokens + index;
   Nest_Delimiter_Kind token_delim = get_nest_delimiter_kind(token->kind, flags);
 
-  if (level == 0 && token_delim == delim){
+  // The token at pos participates in the search even if it is trivia.
+  if (level == 0 && token_delim == delim &&
+  (index == first || (token->kind != TokenBaseKind_Whitespace && token->kind != TokenBaseKind_Comment))){
   *out = Ii64_size(token->pos, token->size);
   result = true;
   break;
@@ -2382,17 +2383,6 @@ get_command_id(Custom_Command_Function *func){
 
   if (balanced && token_delim != NestDelim_None){
   level += (token_delim == delim)?-1:1;
-  }
-
-  b32 good = false;
-  if (scan == Scan_Forward){
-  good = token_it_inc(&it);
-  }
-  else{
-  good = token_it_dec(&it);
-  }
-  if (!good){
-  break;
   }
   }
   }
@@ -2496,6 +2486,9 @@ get_command_id(Custom_Command_Function *func){
   Buffer_ID buffer_attach_id = buffer_identifier_to_id_create_out_buffer(app, buffer_id);
   if (buffer_attach_id != 0){
   if (set_buffer_system_command(app, child_process_id, buffer_attach_id, flags)){
+  Managed_Scope scope = buffer_get_managed_scope(app, buffer_attach_id);
+  String_ID *directory = scope_attachment(app, scope, jump_command_directory, String_ID);
+  if(directory){ *directory = vars_save_string(path); }
   if (view != 0){
   view_set_buffer(app, view, buffer_attach_id, 0);
   view_set_cursor(app, view, seek_pos(0));

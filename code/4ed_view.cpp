@@ -338,15 +338,26 @@ view_move_view_to_cursor(Thread_Context *tctx, Models *models, View *view, Buffe
     
     Layout_Function *layout_func = file_get_layout_func(file);
     
-    File_Edit_Positions edit_pos = view_get_edit_pos(view);
-    Vec2_f32 p = file_relative_xy_of_pos(tctx, models, file,
-                                         layout_func, view_dim.x, face,
-                                         scroll->target.line_number, edit_pos.cursor_pos);
-    p -= scroll->target.pixel_shift;
-    
     f32 line_height = face->metrics.line_height;
     f32 normal_advance = face->metrics.normal_advance;
-    
+
+    File_Edit_Positions edit_pos = view_get_edit_pos(view);
+    i64 cursor_line = buffer_get_line_index(&file->state.buffer, edit_pos.cursor_pos) + 1;
+    i64 line_delta = cursor_line - scroll->target.line_number;
+    i64 lines_to_cursor = Max(line_delta, -line_delta);
+    b32 snap_scroll = (lines_to_cursor*line_height > 2.f*view_dim.y);
+    if (snap_scroll){
+        // Start near the destination so a distant jump only needs local line layouts.
+        scroll->target.line_number = cursor_line;
+        scroll->target.pixel_shift.y = -0.5f*view_dim.y;
+    }
+
+    Layout_Item_List line = file_get_line_layout(tctx, models, file, layout_func, view_dim.x, face, cursor_line);
+    Vec2_f32 p = rect_center(layout_box_of_pos(line, edit_pos.cursor_pos));
+    p.y += file_line_y_difference(tctx, models, file, layout_func, view_dim.x, face,
+                                 cursor_line, scroll->target.line_number);
+    p -= scroll->target.pixel_shift;
+
     Vec2_f32 margin = view->cursor_margin;
     Vec2_f32 push_in = view->cursor_push_in_multiplier;
     
@@ -378,7 +389,10 @@ view_move_view_to_cursor(Thread_Context *tctx, Models *models, View *view, Buffe
     scroll->target.pixel_shift.x = f32_round32(scroll->target.pixel_shift.x);
     scroll->target.pixel_shift.y = f32_round32(scroll->target.pixel_shift.y);
     
-    return(target_p_relative != V2f32(0.f, 0.f));
+    if (snap_scroll){
+        scroll->position = scroll->target;
+    }
+    return(snap_scroll || target_p_relative != V2f32(0.f, 0.f));
 }
 
 internal b32

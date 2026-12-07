@@ -15,7 +15,7 @@
 union Text_Layout{
     Text_Layout *next;
     struct{
-        Arena *arena;
+        Arena color_arena;
         Buffer_ID buffer_id;
         Buffer_Point point;
         Range_i64 visible_range;
@@ -28,6 +28,7 @@ union Text_Layout{
 
 struct Text_Layout_Container{
     Arena node_arena;
+    Arena spare_color_arena;
     Text_Layout *free_nodes;
     Table_u64_u64 table;
     Text_Layout_ID id_counter;

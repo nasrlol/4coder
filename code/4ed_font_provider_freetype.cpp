@@ -183,13 +183,22 @@ ft__glyph_bounds_store_uv_raw(Vec3_i32 p, Vec2_i32 dim, Glyph_Bounds *bounds){
     bounds->w = (f32)p.z;
 }
 
+#if OS_LINUX
+#include "platform_linux/linux_font_cache.cpp"
+#endif
+
 internal Face*
 ft__font_make_face(Arena *arena, Face_Description *description, f32 scale_factor){
     String_Const_u8 file_name = push_string_copy(arena, description->font.file_name);
     
     FT_Library ft;
-    FT_Init_FreeType(&ft);
+    if (FT_Init_FreeType(&ft) != 0){ return 0; }
     
+    u32 pt_size_unscaled = Max(description->parameters.pt_size, 8);
+    u32 pt_size = (u32)(pt_size_unscaled*scale_factor);
+#if OS_LINUX
+    Font_Cache_File cache = font_cache_file((char*)file_name.str, description->parameters, pt_size, ft);
+#endif
     FT_Face ft_face;
     FT_Error error = FT_New_Face(ft, (char*)file_name.str, 0, &ft_face);
     
@@ -197,8 +206,6 @@ ft__font_make_face(Arena *arena, Face_Description *description, f32 scale_factor
     if (error == 0){
         face = push_array_zero(arena, Face, 1);
         
-        u32 pt_size_unscaled = Max(description->parameters.pt_size, 8);
-        u32 pt_size = (u32)(pt_size_unscaled*scale_factor);
         b32 hinting = description->parameters.hinting;
         
         FT_Size_RequestRec_ size = {};
@@ -237,14 +244,20 @@ ft__font_make_face(Arena *arena, Face_Description *description, f32 scale_factor
             codepoint_index_map_count(&face->advance_map.codepoint_to_index);
         face->advance_map.index_count = index_count;
         face->advance_map.advance = push_array_zero(arena, f32, index_count);
-        face->bounds = push_array(arena, Glyph_Bounds, index_count);
+        face->bounds = push_array_zero(arena, Glyph_Bounds, index_count);
         
         Temp_Memory_Block temp_memory(arena);
+#if OS_LINUX
+        if (font_cache_load(arena, &cache, face)){
+            FT_Done_FreeType(ft);
+            return face;
+        }
+#endif
         struct Bitmap{
             Vec2_i32 dim;
             u8 *data;
         };
-        Bitmap *glyph_bitmaps = push_array(arena, Bitmap, index_count);
+        Bitmap *glyph_bitmaps = push_array_zero(arena, Bitmap, index_count);
         
         u32 load_flags = ft__load_flags(hinting);
         for (u16 i = 0; i < index_count; i += 1){
@@ -340,26 +353,41 @@ ft__font_make_face(Arena *arena, Face_Description *description, f32 scale_factor
             Vec3_f32 texture_dim = V3f32(pack.dim);
             face->texture_dim = texture_dim;
             
-            {
-                Vec3_i32 p = V3i32((i32)face->white.uv.x0, (i32)face->white.uv.y0, (i32)face->white.w);
-                Vec3_i32 dim = V3i32(white.dim.x, white.dim.y, 1);
-                graphics_fill_texture(texture_kind, texture, p, dim, white.data);
-                face->white.uv.x1 = (face->white.uv.x0 + face->white.uv.x1)/texture_dim.x;
-                face->white.uv.y1 = (face->white.uv.y0 + face->white.uv.y1)/texture_dim.y;
-                face->white.uv.x0 =  face->white.uv.x0/texture_dim.x;
-                face->white.uv.y0 =  face->white.uv.y0/texture_dim.y;
+            u8 *pixels = 0;
+#if OS_LINUX
+            u64 cache_size = cache.path[0] ? font_cache_size(index_count, pack.dim) : 0;
+            u8 *cache_data = 0;
+            if (cache_size){
+                cache_data = push_array_zero(arena, u8, cache_size);
+                pixels = cache_data + sizeof(Font_Cache_Header) + index_count*(sizeof(Glyph_Bounds) + sizeof(f32));
             }
-            
-            for (u16 i = 0; i < index_count; i += 1){
-                Vec3_i32 p = V3i32((i32)face->bounds[i].uv.x0, (i32)face->bounds[i].uv.y0, (i32)face->bounds[i].w);
-                Vec3_i32 dim = V3i32(glyph_bitmaps[i].dim.x, glyph_bitmaps[i].dim.y, 1);
-                graphics_fill_texture(texture_kind, texture, p, dim, glyph_bitmaps[i].data);
-                face->bounds[i].uv.x1 = (face->bounds[i].uv.x0 + face->bounds[i].uv.x1)/texture_dim.x;
-                face->bounds[i].uv.y1 = (face->bounds[i].uv.y0 + face->bounds[i].uv.y1)/texture_dim.y;
-                face->bounds[i].uv.x0 =  face->bounds[i].uv.x0/texture_dim.x;
-                face->bounds[i].uv.y0 =  face->bounds[i].uv.y0/texture_dim.y;
+#endif
+            auto upload_bitmap = [&](Glyph_Bounds *bounds, Bitmap bitmap){
+                Vec3_i32 p = V3i32((i32)bounds->uv.x0, (i32)bounds->uv.y0, (i32)bounds->w);
+                Vec3_i32 dim = V3i32(bitmap.dim.x, bitmap.dim.y, 1);
+                if (!pixels){
+                    graphics_fill_texture(texture_kind, texture, p, dim, bitmap.data);
+                }
+                else if (dim.x > 0 && dim.y > 0 &&
+                         dim.x <= pack.dim.x - p.x && dim.y <= pack.dim.y - p.y){
+                    u8 *dst = pixels + (p.z*pack.dim.y + p.y)*pack.dim.x + p.x;
+                    for (i32 y = 0; y < dim.y; ++y){
+                        block_copy(dst + y*pack.dim.x, bitmap.data + y*dim.x, dim.x);
+                    }
+                }
+                bounds->uv.x1 = (bounds->uv.x0 + bounds->uv.x1)/texture_dim.x;
+                bounds->uv.y1 = (bounds->uv.y0 + bounds->uv.y1)/texture_dim.y;
+                bounds->uv.x0 /= texture_dim.x;
+                bounds->uv.y0 /= texture_dim.y;
+            };
+            upload_bitmap(&face->white, white);
+            for (u16 i = 0; i < index_count; ++i){
+                upload_bitmap(face->bounds + i, glyph_bitmaps[i]);
             }
-            
+            if (pixels){
+                graphics_fill_texture(texture_kind, texture, V3i32(0, 0, 0), pack.dim, pixels);
+            }
+
             {
                 Face_Advance_Map *advance_map = &face->advance_map;
                 
@@ -387,6 +415,9 @@ ft__font_make_face(Arena *arena, Face_Description *description, f32 scale_factor
                                        10*met->decimal_digit_advance)/62.f;
             }
             
+#if OS_LINUX
+            if (cache_data){ font_cache_store(&cache, face, pack.dim, cache_data, cache_size); }
+#endif
         } else {
             pop_array(arena, Face, 1);
             face = 0;

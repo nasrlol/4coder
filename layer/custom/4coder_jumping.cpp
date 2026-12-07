@@ -4,209 +4,30 @@
 
 // TOP
 
-function b32
-ms_style_verify(String_Const_u8 line, u64 left_paren_pos, u64 right_paren_pos){
- i32 result = false;
- String_Const_u8 line_part = string_skip(line, right_paren_pos);
- if (string_match(string_prefix(line_part, 4), string_u8_litexpr(") : ")) ||
- string_match(string_prefix(line_part, 3), string_u8_litexpr("): "))){
- result = true;
- }
- if (result){
- String_Const_u8 number = string_skip(string_prefix(line, right_paren_pos), left_paren_pos + 1);
- if (!string_is_integer(number, 10)){
- result = false;
- u64 comma_pos = string_find_first(number, ',');
- if (comma_pos < number.size){
- String_Const_u8 sub_number0 = string_prefix(number, comma_pos);
- String_Const_u8 sub_number1 = string_skip(number, comma_pos + 1);
- if (string_is_integer(sub_number0, 10) && string_is_integer(sub_number1, 10)){
- result = true;
- }
- }
- }
- }
- return(result);
- }
+#include "4coder_diagnostic_parser.cpp"
 
- function u64
- try_skip_rust_arrow(String_Const_u8 line){
- u64 pos = 0;
- if (string_match(string_prefix(line, 3), string_u8_litexpr("-->"))){
- String_Const_u8 sub = string_skip(line, 3);
- sub = string_skip_chop_whitespace(sub);
- pos = (u64)(sub.str - line.str);
+function Parsed_Jump
+parse_jump_from_buffer_line(Application_Links *app, Arena *arena, Buffer_ID buffer, i64 line, Jump_Flag flags){
+ Parsed_Jump jump = parse_jump_location(arena, push_buffer_line(app, arena, buffer, line));
+ if(jump.has_rust_arrow && line > 1 && jump.message.size == 0){
+  diagnostic_attach_heading(arena, &jump, push_buffer_line(app, arena, buffer, line - 1));
  }
- return(pos);
- }
+ if(HasFlag(flags, JumpFlag_SkipSubs) && jump.is_sub_jump){ return {}; }
+ return jump;
+}
 
- function b32
- check_is_note(String_Const_u8 line, u64 colon_pos){
- b32 is_note = false;
- u64 note_pos = colon_pos + string_find_first(string_skip(line, colon_pos), string_u8_litexpr("note"));
- if (note_pos < line.size){
- b32 is_all_whitespace = true;
- for (u64 i = colon_pos + 1; i < note_pos; i += 1){
- if (!character_is_whitespace(line.str[i])){
- is_all_whitespace = false;
- break;
+// Rust and Odin text diagnostics report one-based Unicode scalar columns. The
+// buffer API and 4coder's own search result columns count UTF-8 bytes.
+function Buffer_Seek
+diagnostic_seek(Application_Links *app, Arena *arena, Buffer_ID buffer, Parsed_Jump jump){
+ if(!jump.codepoint_column || jump.location.column <= 1){ return seek_location(jump.location); }
+ String_Const_u8 source = push_buffer_line(app, arena, buffer, jump.location.line);
+ u64 byte = 0;
+ for(i32 column = 1; column < jump.location.column && byte < source.size; ++column){
+  byte += utf8_consume(source.str + byte, source.size - byte).inc;
  }
- }
- if (is_all_whitespace){
- is_note = true;
- }
- }
- return(is_note);
- }
-
- function Parsed_Jump
- parse_jump_location(String_Const_u8 line){
- Parsed_Jump jump = {};
- jump.sub_jump_indented = (string_get_character(line, 0) == ' ');
-
- String_Const_u8 reduced_line = string_skip_chop_whitespace(line);
- u64 whitespace_length = (u64)(reduced_line.str - line.str);
- line = reduced_line;
-
- if (string_match(string_prefix(line, 22), string_u8_litexpr("In file included from ")) ||
- string_match(string_prefix(line, 5),  string_u8_litexpr("from "))){
- return(jump);
- }
-
- u64 left_paren_pos = string_find_first(line, '(');
- u64 right_paren_pos = left_paren_pos + string_find_first(string_skip(line, left_paren_pos), ')');
- for (;!jump.is_ms_style && right_paren_pos < line.size;){
- if (ms_style_verify(line, left_paren_pos, right_paren_pos)){
- jump.is_ms_style = true;
- jump.colon_position = (i32)(right_paren_pos + string_find_first(string_skip(line, right_paren_pos), ':'));
- if (jump.colon_position < line.size){
- if (check_is_note(line, jump.colon_position)){
- jump.sub_jump_note = true;
- }
-
- String_Const_u8 location_str = string_prefix(line, jump.colon_position);
- location_str = string_skip_chop_whitespace(location_str);
-
- i32 close_pos = (i32)right_paren_pos;
- i32 open_pos = (i32)left_paren_pos;
-
- if (0 < open_pos && open_pos < location_str.size){
- String_Const_u8 file = SCu8(location_str.str, open_pos);
- file = string_skip_chop_whitespace(file);
-
- if (file.size > 0){
- String_Const_u8 line_number = string_skip(string_prefix(location_str, close_pos), open_pos + 1);
- line_number = string_skip_chop_whitespace(line_number);
-
- if (line_number.size > 0){
- u64 comma_pos = string_find_first(line_number, ',');
- if (comma_pos < line_number.size){
- String_Const_u8 column_number = string_skip(line_number, comma_pos + 1);
- line_number = string_prefix(line_number, comma_pos);
- jump.location.line = (i32)string_to_integer(line_number, 10);
- jump.location.column = (i32)string_to_integer(column_number, 10);
- }
- else{
- jump.location.line = (i32)string_to_integer(line_number, 10);
- jump.location.column = 0;
- }
- jump.location.file = file;
- jump.colon_position = jump.colon_position + (i32)whitespace_length;
- jump.success = true;
- }
- }
- }
- }
- }
- else{
- left_paren_pos = string_find_first(string_skip(line, left_paren_pos + 1), '(') + left_paren_pos + 1;
- right_paren_pos = string_find_first(string_skip(line, left_paren_pos), ')') + left_paren_pos;
- }
- }
-
- if (!jump.is_ms_style){
-
- i32 start = (i32)try_skip_rust_arrow(line);
- if (start != 0){
- jump.has_rust_arrow = true;
- }
-
- u64 colon_pos1 = string_find_first(string_skip(line, start), ':') + start;
- if (line.size > colon_pos1 + 1){
- if (character_is_slash(string_get_character(line, colon_pos1 + 1))){
- colon_pos1 = string_find_first(string_skip(line, colon_pos1 + 1), ':') + colon_pos1 + 1;
- }
- }
-
- u64 colon_pos2 = string_find_first(string_skip(line, colon_pos1 + 1), ':') + colon_pos1 + 1;
- u64 colon_pos3 = string_find_first(string_skip(line, colon_pos2 + 1), ':') + colon_pos2 + 1;
-
- if (colon_pos3 < line.size){
- if (check_is_note(line, colon_pos3)){
- jump.sub_jump_note = true;
- }
-
- String_Const_u8 file_name = string_skip(string_prefix(line, colon_pos1), start);
- String_Const_u8 line_number = string_skip(string_prefix(line, colon_pos2), colon_pos1 + 1);
- String_Const_u8 column_number = string_skip(string_prefix(line, colon_pos3), colon_pos2 + 1);
-
- if (file_name.size > 0 && line_number.size > 0 && column_number.size > 0){
- jump.location.file = file_name;
- jump.location.line = (i32)string_to_integer(line_number, 10);
- jump.location.column = (i32)string_to_integer(column_number, 10);
- jump.colon_position = (i32)(colon_pos3 + whitespace_length);
- jump.success = true;
- }
- }
- else{
- if (colon_pos2 < line.size){
- if (check_is_note(line, colon_pos2)){
- jump.sub_jump_note = true;
- }
-
- String_Const_u8 file_name = string_prefix(line, colon_pos1);
- String_Const_u8 line_number = string_skip(string_prefix(line, colon_pos2), colon_pos1 + 1);
-
- if (string_is_integer(line_number, 10)){
- if (file_name.size > 0 && line_number.size > 0){
- jump.location.file = file_name;
- jump.location.line = (i32)string_to_integer(line_number, 10);
- jump.location.column = 0;
- jump.colon_position = (i32)(colon_pos3 + whitespace_length);
- jump.success = true;
- }
- }
- }
- }
- }
-
- if (!jump.success){
- block_zero_struct(&jump);
- }
- else{
- jump.is_sub_jump = (jump.sub_jump_indented || jump.sub_jump_note);
- }
- return(jump);
- }
-
- function Parsed_Jump
- parse_jump_location(String_Const_u8 line, Jump_Flag flags){
- Parsed_Jump jump = parse_jump_location(line);
- if (HasFlag(flags, JumpFlag_SkipSubs) && jump.is_sub_jump){
- block_zero_struct(&jump);
- }
- return(jump);
- }
-
- function Parsed_Jump
- parse_jump_from_buffer_line(Application_Links *app, Arena *arena, Buffer_ID buffer, i64 line, Jump_Flag flags){
- Parsed_Jump jump = {};
- String_Const_u8 line_str = push_buffer_line(app, arena, buffer, line);
- if (line_str.size > 0){
- jump = parse_jump_location(line_str, flags);
- }
- return(jump);
- }
+ return seek_line_col(jump.location.line, byte + 1);
+}
 
  ////////////////////////////////
 
@@ -286,9 +107,14 @@ ms_style_verify(String_Const_u8 line, u64 left_paren_pos, u64 right_paren_pos){
 
  function void
  jump_to_location(Application_Links *app, View_ID view, String_Const_u8 location){
- Parsed_Jump jump = parse_jump_location(location);
+ Scratch_Block scratch(app);
+ Parsed_Jump jump = parse_jump_location(scratch, location);
  if (jump.success){
- jump_to_location(app, view, jump.location);
+ Buffer_ID buffer = 0;
+ if(get_jump_buffer(app, &buffer, &jump.location) && is_valid_line(app, buffer, jump.location.line)){
+  Buffer_Cursor cursor = buffer_compute_cursor(app, buffer, diagnostic_seek(app, scratch, buffer, jump));
+  jump_to_location(app, view, buffer, cursor.pos);
+ }
  }
  }
 
@@ -304,8 +130,7 @@ ms_style_verify(String_Const_u8 line, u64 left_paren_pos, u64 right_paren_pos){
  i64 line = first_line;
  for (;;){
  if (is_valid_line(app, buffer, line)){
- String_Const_u8 line_str = push_buffer_line(app, arena, buffer, line);
- jump = parse_jump_location(line_str, flags);
+ jump = parse_jump_from_buffer_line(app, arena, buffer, line, flags);
  if (jump.success){
  break;
  }
@@ -371,7 +196,7 @@ ms_style_verify(String_Const_u8 line, u64 left_paren_pos, u64 right_paren_pos){
  Parsed_Jump parsed_jump = seek_next_jump_in_view(app, scratch, view, skip_sub_error, direction, &line);
  if (parsed_jump.success){
  jump = convert_name_based_to_id_based(app, parsed_jump.location);
- view_set_cursor(app, view, seek_line_char(line, parsed_jump.colon_position + 1), true);
+ view_set_cursor(app, view, seek_line_char(line, 1), true);
  result = true;
  }
  else{

@@ -37,6 +37,7 @@ VIM_COMMAND_SIG(vim_begin_line){
   }
 
   VIM_COMMAND_SIG(vim_file_top){
+  nasr_reset_cursor_trails();
   vim_push_jump(app, get_active_view(app, Access_ReadVisible));
   Vim_Motion_Block vim_motion_block(app);
   vim_state.params.edit_type = EDIT_LineWise;
@@ -46,6 +47,7 @@ VIM_COMMAND_SIG(vim_begin_line){
 
 
   VIM_COMMAND_SIG(vim_goto_line){
+  nasr_reset_cursor_trails();
   vim_push_jump(app, get_active_view(app, Access_ReadVisible));
   Vim_Motion_Block vim_motion_block(app);
   vim_state.params.edit_type = EDIT_LineWise;

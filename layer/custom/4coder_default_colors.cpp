@@ -98,6 +98,8 @@ finalize_color_array(Color_Table table, u64 id){
  result.arrays[i].vals = dummy;
  result.arrays[i].count = 1;
  }
+ // An omitted trail color inherits the live cursor or mark color.
+ result.arrays[defcolor_cursor_trail] = {};
  return(result);
  }
 
@@ -184,28 +186,28 @@ finalize_color_array(Color_Table table, u64 id){
  }
 
  function void
- save_theme(Color_Table table, String_Const_u8 name){
+ save_theme(Color_Table table, String_Const_u8 name, String_Const_u8 pending_file = {}){
+ Color_Table_Node **link = &global_theme_list.first;
+ while (*link != 0){
+  i32 order = string_compare((*link)->name, name);
+  if (order == 0){
+   (*link)->pending_file = pending_file;
+   (*link)->table = table;
+   return;
+  }
+  if (order > 0){ break; }
+  link = &(*link)->next;
+ }
  Color_Table_Node *node = push_array(&global_theme_arena, Color_Table_Node, 1);
- sll_queue_push(global_theme_list.first, global_theme_list.last, node);
- global_theme_list.count += 1;
  node->name = push_string_copy(&global_theme_arena, name);
+ node->pending_file = pending_file;
  node->table = table;
+ node->next = *link;
+ *link = node;
+ if (node->next == 0){ global_theme_list.last = node; }
+ global_theme_list.count += 1;
  }
 
  ////////////////////////////////
-
- function Color_Table*
- get_color_table_by_name(String_Const_u8 name){
- Color_Table *result = 0;
- for (Color_Table_Node *node = global_theme_list.first;
- node != 0;
- node = node->next){
- if (string_match(node->name, name)){
- result = &node->table;
- break;
- }
- }
- return(result);
-}
 
 // BOTTOM

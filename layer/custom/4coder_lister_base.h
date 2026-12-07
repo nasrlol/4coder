@@ -80,6 +80,7 @@ enum{
  Temp_Memory filter_restore_point;
  Lister_Node_Ptr_Array filtered;
 
+ b32 show_command_docs;
  b32 set_vertical_focus_to_item;
  Lister_Node *highlighted_node;
  void *hot_user_data;

@@ -55,7 +55,10 @@ history__merge_record_ptr_range_to_one_ptr(Record_Ptr_Lookup_Table *lookup, i32 
     Assert(0 <= first && first <= one_past_last && one_past_last <= lookup->count);
     if (first < one_past_last){
         i32 shift = 1 + first - one_past_last;
-        block_copy(lookup->records + one_past_last + shift, lookup->records + one_past_last, lookup->count - one_past_last);
+        // NOTE(nasr): block_copy takes bytes; this passed the element count, so only 1/8 of the pointers
+        // after a merged range moved and the lookup kept stale/torn Record*s (redo then crashed on them)
+        block_copy_dynamic_array(lookup->records + one_past_last + shift, lookup->records + one_past_last,
+                                 lookup->count - one_past_last);
         lookup->count += shift;
     }
     lookup->records[first] = record;

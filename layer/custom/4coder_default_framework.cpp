@@ -532,23 +532,30 @@ point_stack_push(Application_Links *app, Buffer_ID buffer, i64 pos){
   system_set_fullscreen(!system_is_fullscreen());
   }
 
-  CUSTOM_COMMAND_SIG(load_themes_default_folder)
-  CUSTOM_DOC("Loads all the theme files in the default theme folder.")
-  {
-  String_Const_u8 fcoder_extension = string_u8_litexpr(".4coder");
-  save_all_dirty_buffers_with_postfix(app, fcoder_extension);
-
+  function void
+  load_default_themes(Application_Links *app, b32 defer){
   Scratch_Block scratch(app);
   String8List list = {};
   def_search_normal_load_list(scratch, &list);
+  // Load lower-priority copies first so user and project palettes take precedence.
+  string_list_reverse(&list);
 
   for (String8Node *node = list.first;
   node != 0;
   node = node->next){
   String8 folder_path = node->string;
   String8 themes_path = push_u8_stringf(scratch, "%Sthemes", folder_path);
-  load_folder_of_themes_into_live_set(app, themes_path);
+  load_folder_of_themes_into_live_set(app, themes_path, defer);
   }
+  }
+
+  CUSTOM_COMMAND_SIG(load_themes_default_folder)
+  CUSTOM_DOC("Loads all the theme files in the default theme folder.")
+  {
+  String_Const_u8 fcoder_extension = string_u8_litexpr(".4coder");
+  save_all_dirty_buffers_with_postfix(app, fcoder_extension);
+
+  load_default_themes(app, false);
   }
 
   CUSTOM_COMMAND_SIG(load_themes_hot_directory)
@@ -926,12 +933,14 @@ point_stack_push(Application_Links *app, Buffer_ID buffer, i64 pos){
   clipboard_clear(Clipboard *clipboard){
   linalloc_clear(&clipboard->arena);
   clipboard_init_empty(clipboard, clipboard->clip_capacity);
+  clipboard->revision += 1;
   }
 
   function String_Const_u8
   clipboard_post_internal_only(Clipboard *clipboard, String_Const_u8 string){
   u32 rolled_index = clipboard->clip_index%clipboard->clip_capacity;
   clipboard->clip_index += 1;
+  clipboard->revision += 1;
   String_Const_u8 *slot = &clipboard->clips[rolled_index];
   if (slot->str != 0){
   if (slot->size < string.size ||

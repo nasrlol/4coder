@@ -1463,6 +1463,28 @@ def_search_normal_load_list(Arena *arena, String8List *list){
 
  ////////////////////////////////
 
+ function Color_Table*
+ resolve_theme(Application_Links *app, Color_Table_Node *node){
+ if (node->pending_file.size != 0){
+ Scratch_Block scratch(app);
+ node->table = make_color_table(app, &global_theme_arena);
+ Config *config = theme_parse__file_name(app, scratch, (char*)node->pending_file.str,
+                                         &global_theme_arena, &node->table);
+ if (config){ print_message(app, config_stringize_errors(app, scratch, config)); }
+ else{ node->table = {}; }
+ node->pending_file = {};
+ }
+ return node->table.arrays ? &node->table : 0;
+ }
+
+ function Color_Table*
+ get_color_table_by_name(Application_Links *app, String_Const_u8 name){
+ for (Color_Table_Node *node = global_theme_list.first; node; node = node->next){
+ if (string_match(node->name, name)){ return resolve_theme(app, node); }
+ }
+ return 0;
+ }
+
  // TODO(allen): review this function
  function void
  load_config_and_apply(Application_Links *app, Arena *out_arena, i32 override_font_size, b32 override_hinting){
@@ -1524,7 +1546,7 @@ def_search_normal_load_list(Arena *arena, String8List *list){
  global_set_setting(app, GlobalSetting_LAltLCtrlIsAltGr, lalt_lctrl_is_altgr);
 
  String_Const_u8 default_theme_name = def_get_config_string(scratch, vars_save_string_lit("default_theme_name"));
- Color_Table *colors = get_color_table_by_name(default_theme_name);
+ Color_Table *colors = get_color_table_by_name(app, default_theme_name);
  set_active_color(colors);
 
  Face_Description description = {};
@@ -1568,24 +1590,7 @@ def_search_normal_load_list(Arena *arena, String8List *list){
  }
 
  function void
- load_theme_file_into_live_set(Application_Links *app, char *file_name){
- Arena *arena = &global_theme_arena;
- Color_Table color_table = make_color_table(app, arena);
- Scratch_Block scratch(app, arena);
- Config *config = theme_parse__file_name(app, scratch, file_name, arena, &color_table);
- String_Const_u8 error_text = config_stringize_errors(app, scratch, config);
- print_message(app, error_text);
-
- String_Const_u8 name = SCu8(file_name);
- name = string_front_of_path(name);
- if (string_match(string_postfix(name, 7), string_u8_litexpr(".4coder"))){
- name = string_chop(name, 7);
- }
- save_theme(color_table, name);
- }
-
- function void
- load_folder_of_themes_into_live_set(Application_Links *app, String_Const_u8 path){
+ load_folder_of_themes_into_live_set(Application_Links *app, String_Const_u8 path, b32 defer = false){
  Scratch_Block scratch(app);
 
  File_List list = system_get_file_list(scratch, path);
@@ -1598,7 +1603,9 @@ def_search_normal_load_list(Arena *arena, String8List *list){
  if (string_match(string_postfix(name, 7), str8_lit(".4coder"))){
  Temp_Memory_Block temp(scratch);
  String_Const_u8 full_name = push_u8_stringf(scratch, "%S/%S", path, name);
- load_theme_file_into_live_set(app, (char*)full_name.str);
+ String_Const_u8 theme_name = string_chop(name, 7);
+ save_theme({}, theme_name, push_string_copy(&global_theme_arena, full_name));
+ if (!defer){ get_color_table_by_name(app, theme_name); }
  }
  }
  }
@@ -1627,7 +1634,7 @@ def_search_normal_load_list(Arena *arena, String8List *list){
  problem_score = defcolor_line_numbers_text - color_table.count;
  }
  for (i32 i = 0; i < color_table.count; i += 1){
- if (color_table.arrays[i].count == 0){
+ if (i != defcolor_cursor_trail && color_table.arrays[i].count == 0){
  problem_score += 1;
  }
  }
@@ -1642,11 +1649,7 @@ def_search_normal_load_list(Arena *arena, String8List *list){
  name = string_chop(name, 7);
  }
  save_theme(color_table, name);
-
- Color_Table_Node *node = global_theme_list.last;
- if (node != 0 && string_match(node->name, name)){
- active_color_table = node->table;
- }
+ active_color_table = color_table;
  }
  }
  }

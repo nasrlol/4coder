@@ -2938,15 +2938,8 @@ text_layout_create(Application_Links *app, Buffer_ID buffer_id, Rect_f32 rect, B
         Range_i64 visible_range = Ii64(buffer_get_first_pos_from_line_number(buffer, visible_line_number_range.min),
                                        buffer_get_last_pos_from_line_number(buffer, visible_line_number_range.max));
         
-        i64 item_count = range_size_inclusive(visible_range);
-        
-        Arena arena = make_arena_system();
-        Arena *arena_ptr = push_array_zero(&arena, Arena, 1);
-        *arena_ptr = arena;
-        ARGB_Color *colors_array = push_array_zero(arena_ptr, ARGB_Color, item_count);
-        result = text_layout_new(&models->text_layouts, arena_ptr, buffer_id, buffer_point,
-                                 visible_range, visible_line_number_range, rect, colors_array,
-                                 layout_func);
+        result = text_layout_new(&models->text_layouts, buffer_id, buffer_point,
+                                 visible_range, visible_line_number_range, rect, layout_func);
     }
     return(result);
 }
@@ -3133,7 +3126,7 @@ paint_text_color_blend(Application_Links *app, Text_Layout_ID layout_id, Range_i
 api(custom) function b32
 text_layout_free(Application_Links *app, Text_Layout_ID text_layout_id){
     Models *models = (Models*)app->cmd_context;
-    return(text_layout_erase(app->tctx, models, &models->text_layouts, text_layout_id));
+    return(text_layout_erase(&models->text_layouts, text_layout_id));
 }
 
 api(custom) function void

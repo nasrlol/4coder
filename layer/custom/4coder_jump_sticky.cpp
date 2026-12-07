@@ -43,10 +43,14 @@ binary_search(i64 *array, i32 stride, i32 count, i64 x){
  Sticky_Jump_Node *jump_first = 0;;
  Sticky_Jump_Node *jump_last = 0;
  i32 jump_count = 0;
+ Managed_Scope scope = buffer_get_managed_scope(app, buffer);
+ String_ID *directory = scope_attachment(app, scope, jump_command_directory, String_ID);
+ String_Const_u8 command_dir = {};
+ if(directory && *directory){ command_dir = vars_read_string(arena, *directory); }
 
  for (i32 line = 1;; line += 1){
  b32 output_jump = false;
- i32 colon_index = 0;
+ b32 has_previous_heading = false;
  b32 is_sub_error = false;
  Buffer_ID out_buffer_id = 0;
  i64 out_pos = 0;
@@ -54,27 +58,36 @@ binary_search(i64 *array, i32 stride, i32 count, i64 x){
  {
  Temp_Memory_Block line_auto_closer(arena);
  if (is_valid_line(app, buffer, line)){
- String_Const_u8 line_str = push_buffer_line(app, arena, buffer, line);
- Parsed_Jump parsed_jump = parse_jump_location(line_str);
+ Parsed_Jump parsed_jump = parse_jump_from_buffer_line(app, arena, buffer, line, 0);
  if (parsed_jump.success){
  Buffer_ID jump_buffer = {};
  String_Const_u8 jump_file = parsed_jump.location.file;
- // NOTE(nasr): try the name as-is first, it may be a buffer name (e.g. *decls* lines)
- b32 opened = open_file(app, &jump_buffer, jump_file, false, true);
- if (!opened && jump_file.size > 0 && jump_file.str[0] != '/'){
- Variable_Handle prj_var = vars_read_key(vars_get_root(), vars_save_string_lit("prj_config"));
- String_Const_u8 prj_dir = prj_path_from_project(arena, prj_var);
- if (prj_dir.size > 0){
- jump_file = push_u8_stringf(arena, "%.*s/%.*s", string_expand(prj_dir), string_expand(jump_file));
- opened = open_file(app, &jump_buffer, jump_file, false, true);
- }
+ b32 relative = !character_is_slash(jump_file.str[0]) &&
+                !string_looks_like_drive_letter(string_prefix(jump_file, 3));
+ b32 opened = false;
+ if(relative && command_dir.size && jump_file.str[0] != '*'){
+  // A buffer with the same basename can belong to another project.
+  String_Const_u8 path = push_u8_stringf(arena, "%S/%S", command_dir, jump_file);
+  opened = open_file(app, &jump_buffer, path, false, true);
+ }else{
+  opened = open_file(app, &jump_buffer, jump_file, false, true);
+  if(!opened && relative){
+   Variable_Handle project = vars_read_key(vars_get_root(), vars_save_string_lit("prj_config"));
+   String_Const_u8 dir = prj_path_from_project(arena, project);
+   if(dir.size){
+    String_Const_u8 path = push_u8_stringf(arena, "%S/%S", dir, jump_file);
+    opened = open_file(app, &jump_buffer, path, false, true);
+   }
+  }
  }
  if (opened){
- if (buffer_exists(app, jump_buffer)){
- Buffer_Cursor cursor = buffer_compute_cursor(app, jump_buffer, seek_jump(parsed_jump));
+ if (is_valid_line(app, jump_buffer, parsed_jump.location.line)){
+ Buffer_Cursor cursor = buffer_compute_cursor(app, jump_buffer, diagnostic_seek(app, arena, jump_buffer, parsed_jump));
  if (cursor.line > 0){
  out_buffer_id = jump_buffer;
  out_pos = cursor.pos;
+ is_sub_error = parsed_jump.is_sub_jump;
+ has_previous_heading = parsed_jump.has_previous_heading;
  output_jump = true;
  }
  }
@@ -91,7 +104,7 @@ binary_search(i64 *array, i32 stride, i32 count, i64 x){
  sll_queue_push(jump_first, jump_last, jump);
  jump_count += 1;
  jump->jump.list_line = line;
- jump->jump.list_colon_index = colon_index;
+ jump->jump.has_previous_heading = has_previous_heading;
  jump->jump.is_sub_error =  is_sub_error;
  jump->jump.jump_buffer_id = out_buffer_id;
  jump->jump.jump_pos = out_pos;
@@ -163,7 +176,7 @@ binary_search(i64 *array, i32 stride, i32 count, i64 x){
  markers[marker_index].lean_right = false;
  markers[marker_index].line = i32(jumps.jumps[k].list_line);
  stored[k].list_line        = jumps.jumps[k].list_line;
- stored[k].list_colon_index = jumps.jumps[k].list_colon_index;
+ stored[k].has_previous_heading = jumps.jumps[k].has_previous_heading;
  stored[k].is_sub_error     = jumps.jumps[k].is_sub_error;
  stored[k].jump_buffer_id   = jumps.jumps[k].jump_buffer_id;
  stored[k].index_into_marker_array = marker_index;
@@ -351,6 +364,11 @@ binary_search(i64 *array, i32 stride, i32 count, i64 x){
  i32 index = binary_search((i64*)&stored->list_line, sizeof(*stored), list->jump_count, line);
  if (stored[index].list_line == line){
  result = index;
+ }else{
+ if(stored[index].list_line < line){ ++index; }
+ if(index < list->jump_count && stored[index].has_previous_heading && stored[index].list_line == line + 1){
+  result = index;
+ }
  }
  }
  }

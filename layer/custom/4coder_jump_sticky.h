@@ -9,7 +9,7 @@
 
 struct Sticky_Jump{
  i64 list_line;
- i64 list_colon_index;
+ b32 has_previous_heading;
  b32 is_sub_error;
  Buffer_ID jump_buffer_id;
  i64 jump_pos;
@@ -17,7 +17,7 @@ struct Sticky_Jump{
 
  struct Sticky_Jump_Stored{
  i64 list_line;
- i64 list_colon_index;
+ b32 has_previous_heading;
  b32 is_sub_error;
  Buffer_ID jump_buffer_id;
  i32 index_into_marker_array;

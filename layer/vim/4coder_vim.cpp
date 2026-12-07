@@ -18,6 +18,14 @@ VIM_REQUEST_SIG(vim_apply_yank){
  vim_register_copy(dst, vim_state.params.selected_reg);
  vim_update_registers(app);
  }
+ // On an unterminated final line the deletion also removes the preceding
+ // line break. The register contains only the selected lines.
+ if(vim_state.params.request == REQUEST_Delete && vim_state.params.edit_type == EDIT_LineWise &&
+    range.min > 0 && range.max == buffer_get_size(app, buffer) &&
+    (range.min == range.max || buffer_get_char(app, buffer, range.max-1) != '\n')){
+  --range.min;
+  if(range.min > 0 && buffer_get_char(app, buffer, range.min-1) == '\r'){ --range.min; }
+ }
  buffer_replace_range(app, buffer, range, string_u8_empty);
  if(vim_state.params.edit_type == EDIT_LineWise){
  i64 pos = get_line_side_pos_from_pos(app, buffer, view_get_cursor_pos(app, view), Side_Min);
@@ -313,6 +321,21 @@ VIM_REQUEST_SIG(vim_apply_yank){
  }
 
 
+ function Key_Code
+ vim_binding_key(Input_Event *event){
+ Key_Code code = event->key.code;
+ foreach(i, event->key.modifiers.count){
+ Key_Code mod = event->key.modifiers.mods[i];
+ if(0){}
+ else if(mod == KeyCode_Control){ code |= KeyMod_Ctl; }
+ else if(mod == KeyCode_Shift){   code |= KeyMod_Sft; }
+ else if(mod == KeyCode_Alt){     code |= KeyMod_Alt; }
+ else if(mod == KeyCode_Command){ code |= KeyMod_Cmd; }
+ else if(mod == KeyCode_Menu){    code |= KeyMod_Mnu; }
+ }
+ return code;
+ }
+
  function b32
  vim_handle_input(Application_Links *app, Input_Event *event){
  // NOTE(nasr): a multi-line change (cri" etc.) owns all input until Esc
@@ -330,15 +353,7 @@ VIM_REQUEST_SIG(vim_apply_yank){
  Key_Code code = event->key.code;
  if(code != KeyCode_Control && code != KeyCode_Shift && code != KeyCode_Alt && code != KeyCode_Command && code != KeyCode_Menu){
  if(vim_state.chord_resolved){ vim_keystroke_text.size=0; vim_state.chord_resolved=false; }
- foreach(i, event->key.modifiers.count){
- Key_Code mod = event->key.modifiers.mods[i];
- if(0){}
- else if(mod == KeyCode_Control){ code |= KeyMod_Ctl; }
- else if(mod == KeyCode_Shift){   code |= KeyMod_Sft; }
- else if(mod == KeyCode_Alt){     code |= KeyMod_Alt; }
- else if(mod == KeyCode_Command){ code |= KeyMod_Cmd; }
- else if(mod == KeyCode_Menu){    code |= KeyMod_Mnu; }
- }
+ code = vim_binding_key(event);
  }else{
  return true;
  }

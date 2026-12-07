@@ -659,10 +659,10 @@ CUSTOM_DOC("If there is an active tutorial, kill it.")
  "Alt", "M", "searches for and runs a build script (windows -> 'build.bat'; unix -> 'build.sh')");
 
  hms_demo_tutorial_binding_line(app, arena, long_details, face,
- "", "execute_any_cli", "queries the user for a buffer name and a system command then runs the command and pipes output to the buffer");
+ "", "execute_any_cli", "runs a system command and sends its output to *compilation*");
 
  hms_demo_tutorial_binding_line(app, arena, long_details, face,
- "", "execute_previous_cli", "repeats an execute_any_cli command with the same command and ouptut buffer");
+ "", "execute_previous_cli", "repeats the last shell command in its original directory and output buffer");
 
  push_fancy_line(arena, long_details, face, fcolor_id(defcolor_pop1), string_u8_litexpr("If a script/command generates output that can be parsed as jumps (e.g. compilation errors) then it becomes the active jump buffer:"));
 

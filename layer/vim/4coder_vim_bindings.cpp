@@ -110,8 +110,8 @@ function void vim_overwrite(Table_u64_u64 *table, u64 key, u64 val){
  VimBind(V|MAP,   vim_replace_range_next,               KeyCode_R);
 
  //- Edit Binds
- VimBind(N|MAP,   vim_paste_before,               (Sft|KeyCode_P));
- VimBind(N|MAP,   vim_paste_after,                     KeyCode_P);
+ VimBind(N|V|MAP, vim_paste_before,               (Sft|KeyCode_P));
+ VimBind(N|V|MAP, vim_paste_after,                     KeyCode_P);
  VimBind(N|MAP,   vim_backspace_char,             (Sft|KeyCode_X));
  VimBind(N|MAP,   vim_delete_char,                     KeyCode_X);
  VimBind(N|MAP,   vim_replace_next_char,               KeyCode_R);

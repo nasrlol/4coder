@@ -4,6 +4,7 @@
 #   (default)  -g -O2, asserts + GL debug output on (FRED_INTERNAL/FRED_SUPER, like DEV_BUILD)
 #   debug      -g -O0, same defines (what code/bin/build-linux.sh produces by default)
 #   ship       -g -O2 + SHIP_MODE: asserts compiled out, no synchronous GL debug output
+#   CXXFLAGS   optional extra compiler flags, e.g. -DFCODER_BENCHMARK
 #
 # Unlike code/bin/build-linux.sh this only builds the two core binaries: build-linux.sh also
 # wipes build/themes (re-copied from code/ship_files/themes, which lacks the nasr themes) and
@@ -37,6 +38,6 @@ libs="-lX11 -lpthread -lm -lrt -lGL -ldl -lXfixes -lfreetype -lfontconfig"
 
 cd "$CODE"
 echo "4ed_app.so ($opt $defines)"
-g++ $opts $opt $defines $inc -shared 4ed_app_target.cpp -o "$OUT/4ed_app.so"
+g++ $opts $opt ${CXXFLAGS:-} $defines $inc -shared 4ed_app_target.cpp -o "$OUT/4ed_app.so"
 echo "4ed ($opt $defines)"
-g++ $opts $opt $defines $inc -I"$CODE/platform_all" -I"$CODE/platform_unix" platform_linux/linux_4ed.cpp -o "$OUT/4ed" $libs
+g++ $opts $opt ${CXXFLAGS:-} $defines $inc -I"$CODE/platform_all" -I"$CODE/platform_unix" platform_linux/linux_4ed.cpp -o "$OUT/4ed" $libs

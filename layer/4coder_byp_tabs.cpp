@@ -561,6 +561,38 @@ CUSTOM_DOC("[TAB] closes current tab")
  TAB_close_inner(app, g_tab_ctx.current);
 }
 
+CUSTOM_COMMAND_SIG(q_force)
+CUSTOM_DOC("Close this panel and discard its unshared changes. On the last panel, close the tab or quit without saving.")
+{
+ View_ID view = get_active_view(app, Access_Always);
+ b32 last_panel = view == get_next_view_looped_primary_panels(app, view, Access_Always);
+ if(last_panel && g_tab_ctx.count <= 1){
+  allow_immediate_close_without_checking_for_changes = true;
+  exit_4coder(app);
+  return;
+ }
+
+ Buffer_ID buffer = view_get_buffer(app, view, Access_Always);
+ b32 discard = HasFlag(buffer_get_dirty_state(app, buffer), DirtyState_UnsavedChanges);
+ for(View_ID other = get_view_next(app, 0, Access_Always); discard && other;
+     other = get_view_next(app, other, Access_Always)){
+  if(other != view && view_get_buffer(app, other, Access_Always) == buffer){ discard = false; }
+ }
+ // Inactive tabs store their views as layout nodes.
+ for(i32 i = 0; discard && i < g_tab_ctx.count; ++i){
+  if(i == g_tab_ctx.current){ continue; }
+  TAB_Data *tab = &g_tab_ctx.tabs[i];
+  for(i32 j = 0; j < tab->count; ++j){
+   TAB_Node *node = &tab->nodes[j];
+   if(node->kind >= TAB_Kind_LeafInactive && node->buffer == buffer){ discard = false; break; }
+  }
+ }
+
+ if(last_panel){ TAB_close_inner(app, g_tab_ctx.current); }
+ else if(!view_close(app, view)){ return; }
+ if(discard){ buffer_kill(app, buffer, BufferKill_AlwaysKill); }
+}
+
 CUSTOM_COMMAND_SIG(tab_session_save)
 CUSTOM_DOC("[TAB] writes the tabs/layout to session_file now")
 {

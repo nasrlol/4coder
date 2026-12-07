@@ -26,13 +26,16 @@ struct Gap_Buffer{
     i64 size2;
     i64 max;
     
-    // NOTE(allen): If there are N lines I store N + 1 slots in this array with
-    // line_starts[N] = size of the buffer.
+    // NOTE(allen): If there are N lines I store N + 1 slots in this array.
+    // The logical offset at index N is the size of the buffer.
     //    The variable line_start_count stores N + 1; call buffer_line_count(buffer)
     // to get "N" the actual number of lines.
     i64 *line_starts;
     i64 line_start_count;
     i64 line_start_max;
+    // Positions at and after this index share an unapplied byte offset.
+    i64 line_start_shift_index;
+    i64 line_start_shift;
 };
 
 struct Buffer_Chunk_Position{

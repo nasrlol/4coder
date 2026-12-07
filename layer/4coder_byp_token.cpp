@@ -310,6 +310,10 @@ byp_pp_links(Application_Links *app, Buffer_ID buffer, Token_Array *array){
  case CodeIndexNote_Global:   argb = cl_global; break;
  }
  }
+ // NOTE(nasr): Rust `name!(...)`: macro color even for macros defined outside the index
+ else if(HasFlag(token->flags, nasr_TokenFlag_MacroCall)){
+ argb = cl_macro;
+ }
 
  // ranges are sorted and tokens come in order, so the index only moves forward
  if(if0 != 0){

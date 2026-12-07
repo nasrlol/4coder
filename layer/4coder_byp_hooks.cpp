@@ -1,25 +1,3 @@
-
-// NOTE(nasr): Casey's smooth scroll. every scroll lands in exactly `scroll_duration_ms`
-// (read at startup) along a cubic bezier that ends at rest. retargeting mid-scroll keeps the
-// current velocity, so repeated scrolls chain smoothly instead of restarting from zero.
-global f32 nasr_scroll_duration = 0.1f;
-
-struct Nasr_Scroll_State{
- Vec2_f32 velocity;
- f32 time_left;
-};
-
-// p and v are the camera's offset and velocity relative to the target (target at 0, at rest)
-function void
-nasr_cubic_scroll_step(f32 *p, f32 *v, f32 duration, f32 dt){
- f32 t = dt/duration;
- f32 u = 1.f - t;
- f32 b0 = *p;
- f32 b1 = *p + (duration/3.f)*(*v);
- *p = u*u*u*b0 + 3.f*u*u*t*b1;
- *v = (-3.f*u*u*b0 + (3.f*u*u - 6.f*u*t)*b1)/duration;
-}
-
 DELTA_RULE_SIG(nasr_cubic_scroll_delta){
  Nasr_Scroll_State *state = (Nasr_Scroll_State*)data;
  if(is_new_target){ state->time_left = nasr_scroll_duration; }
@@ -54,7 +32,7 @@ CUSTOM_DOC("Responding to a startup event")
  User_Input input = get_current_input(app);
  if(match_core_code(&input, CoreCode_Startup)){
  String_Const_u8_Array file_names = input.event.core.file_names;
- load_themes_default_folder(app);
+ load_default_themes(app, true);
 
  print_message(app, string_u8_litexpr("Welcome to " VERSION "\n"));
  Scratch_Block scratch(app);
@@ -62,8 +40,10 @@ CUSTOM_DOC("Responding to a startup event")
  Face_Description description = get_face_description(app, 0);
  load_config_and_apply(app, &global_config_arena, description.parameters.pt_size, description.parameters.hinting);
  {
- u64 scroll_ms = def_get_config_u64(app, vars_save_string_lit("scroll_duration_ms"));
- nasr_scroll_duration = (scroll_ms ? scroll_ms : 100)*0.001f;
+ Variable_Handle duration = def_get_config_var(vars_save_string_lit("scroll_duration_ms"));
+ if(!vars_is_nil(duration)){
+ nasr_scroll_duration = vars_u64_from_var(app, duration)*0.001f;
+ }
  }
 
  // open command line files
@@ -112,15 +92,12 @@ CUSTOM_DOC("Responding to a startup event")
  clear_all_layouts(app);
 
  Face_Description desc = get_global_face_description(app);
+ desc.font.file_name = push_string_copy(&global_permanent_arena, desc.font.file_name);
  desc.parameters.pt_size -= 2;
  desc.parameters.bold = 1;
  desc.parameters.italic = 1;
  desc.parameters.hinting = 0;
- byp_small_italic_face = try_create_new_face(app, &desc);
-
- desc.parameters.pt_size = 0;
- desc.parameters.bold = 0;
- byp_minimal_face = try_create_new_face(app, &desc);
+ pending_annotation_face = desc;
 
  // NOTE(nasr): buffer peek starts collapsed to its title strip
  vim_nxt_filebar_offset = vim_cur_filebar_offset = nasr_vim_peek_collapsed_height(app);
@@ -135,8 +112,8 @@ CUSTOM_DOC("Responding to a startup event")
 
  Scratch_Block theme_scratch(app);
  String_Const_u8 theme_name = def_get_config_string(theme_scratch, vars_save_string_lit("default_theme_name"));
- Color_Table *table = get_color_table_by_name(theme_name);
- if(table == 0){ table = get_color_table_by_name(string_u8_litexpr("theme-nasr-nord")); }
+ Color_Table *table = get_color_table_by_name(app, theme_name);
+ if(table == 0){ table = get_color_table_by_name(app, string_u8_litexpr("theme-nasr-nord")); }
  if(table == 0){ table = &default_color_table; }
  target_color_table = byp_init_color_table(app);
  cached_color_table = byp_init_color_table(app);
@@ -158,6 +135,7 @@ CUSTOM_DOC("Responding to a startup event")
  fold_tick(app, frame_info);
  byp_tick_colors(app, frame_info);
  TAB_tick_inner(app, frame_info);
+ nasr_direnv_tick(app);
 
  vim_advance_cursor_blink(frame_info);
 
@@ -169,89 +147,125 @@ CUSTOM_DOC("Responding to a startup event")
  }
 
 
+ function Rect_f32_Pair
+ byp_layout_left_margin(Application_Links *app, Buffer_ID buffer, Rect_f32 region, f32 digit_advance, b32 show_line_numbers){
+ if(show_line_numbers){
+  return byp_relative_numbers ? vim_line_number_margin(app, buffer, region, digit_advance) :
+                                layout_line_number_margin(app, buffer, region, digit_advance);
+ }
+ Variable_Handle setting = def_get_config_var(vars_save_string_lit("left_text_margin_px"));
+ f32 width = vars_is_nil(setting) ? digit_advance : (f32)vars_u64_from_var(app, setting);
+ // Leave room for the first character even in a narrow split.
+ return rect_split_left_right(region, Min(width, Max(0.f, rect_width(region) - digit_advance)));
+ }
+
+struct Byp_View_Layout{
+ Rect_f32 background, file_bar, scrollbar, content_clip;
+ Rect_f32 left_border, right_border, fps, gutter, text;
+ Query_Bar *queries[32];
+ Rect_f32 query_rects[32];
+ i32 query_count;
+ b64 show_file_bar, show_scrollbar;
+ b32 show_numbers;
+};
+
+function Byp_View_Layout
+byp_view_layout(Application_Links *app, View_ID view, Buffer_ID buffer, Face_ID face, Rect_f32 region){
+ Byp_View_Layout layout = {};
+ Face_Metrics metrics = get_face_metrics(app, face);
+ Rect_f32 screen = global_get_screen_rectangle(app);
+ layout.background = region;
+ region.y1 = Min(region.y1, screen.y1 - 2.f*metrics.line_height - vim_cur_filebar_offset);
+ if(vim_lister_view_id != 0 && vim_lister_view_id != view){
+  layout.background.y1 = region.y1;
+ }
+
+ Query_Bar_Ptr_Array bars = {};
+ bars.ptrs = layout.queries;
+ if(get_active_query_bars(app, view, ArrayCount(layout.queries), &bars)){
+  layout.query_count = bars.count;
+  for(i32 i = 0; i < bars.count; ++i){
+   Rect_f32_Pair pair = layout_query_bar_on_bot(region, metrics.line_height, 1);
+   layout.query_rects[i] = pair.max;
+   region = pair.min;
+  }
+ }
+ view_get_setting(app, view, ViewSetting_ShowFileBar, &layout.show_file_bar);
+ if(layout.show_file_bar){
+  Rect_f32_Pair pair = layout_file_bar_on_top(region, metrics.line_height);
+  layout.file_bar = pair.min;
+  region = pair.max;
+ }
+ view_get_setting(app, view, ViewSetting_ShowScrollbar, &layout.show_scrollbar);
+ layout.show_scrollbar = layout.show_scrollbar && byp_show_scrollbars;
+ if(layout.show_scrollbar){
+  Rect_f32_Pair pair = byp_layout_scrollbars(region, metrics.decimal_digit_advance);
+  layout.scrollbar = pair.max;
+  region = pair.min;
+ }
+ layout.content_clip = region;
+ if(region.x0 > screen.x0){
+  Rect_f32_Pair pair = rect_split_left_right(region, 2.f);
+  layout.left_border = pair.min;
+  region = pair.max;
+ }
+ if(region.x1 < screen.x1){
+  Rect_f32_Pair pair = rect_split_left_right_neg(region, 2.f);
+  layout.right_border = pair.max;
+  region = pair.min;
+ }
+ region.y0 += 3.f;
+ if(show_fps_hud){
+  Rect_f32_Pair pair = layout_fps_hud_on_bottom(region, metrics.line_height);
+  layout.fps = pair.max;
+  region = pair.min;
+ }
+ layout.show_numbers = def_get_config_b32(vars_save_string_lit("show_line_number_margins"));
+ Rect_f32_Pair margin = byp_layout_left_margin(app, buffer, region, metrics.decimal_digit_advance, layout.show_numbers);
+ layout.gutter = margin.min;
+ layout.text = margin.max;
+ return layout;
+}
+
  function void
  byp_render_caller(Application_Links *app, Frame_Info frame_info, View_ID view_id){
  ProfileScope(app, "byp render caller");
-
  Buffer_ID buffer = view_get_buffer(app, view_id, Access_Always);
  Face_ID face_id = get_face_id(app, 0);
- Face_Metrics face_metrics = get_face_metrics(app, face_id);
- f32 line_height = face_metrics.line_height;
- f32 digit_advance = face_metrics.decimal_digit_advance;
-
- Rect_f32 region = view_get_screen_rect(app, view_id);
- Rect_f32 prev_clip = draw_set_clip(app, region);
-
- Rect_f32 global_rect = global_get_screen_rectangle(app);
- f32 filebar_y = global_rect.y1 - 2.f*line_height - vim_cur_filebar_offset;
- {
- Rect_f32 back_rect = region;
- if(vim_lister_view_id != 0 && vim_lister_view_id != view_id){
- back_rect.y1 = Min(back_rect.y1, filebar_y);
+ Rect_f32 view_rect = view_get_screen_rect(app, view_id);
+ Byp_View_Layout layout = byp_view_layout(app, view_id, buffer, face_id, view_rect);
+ Rect_f32 prev_clip = draw_set_clip(app, view_rect);
+ draw_rectangle_fcolor(app, layout.background, 0.f, fcolor_id(defcolor_back));
+ for(i32 i = 0; i < layout.query_count; ++i){
+  nasr_draw_rect(app, layout.query_rects[i], 0.f, fcolor_resolve(fcolor_id(defcolor_back)));
+  draw_query_bar(app, layout.queries[i], face_id, layout.query_rects[i]);
  }
- draw_rectangle_fcolor(app, back_rect, 0.f, fcolor_id(defcolor_back));
+ if(layout.show_file_bar){
+  if(nasr_use_stock_filebar){
+   draw_file_bar(app, view_id, buffer, face_id, layout.file_bar);
+  }else{
+   nasr_draw_file_bar(app, view_id, buffer, face_id, layout.file_bar);
+  }
  }
-
- if(region.y1 >= filebar_y){ region.y1 = filebar_y; }
-
- region = vim_draw_query_bars(app, region, view_id, face_id);
-
- b64 showing_file_bar = false;
- if(view_get_setting(app, view_id, ViewSetting_ShowFileBar, &showing_file_bar) && showing_file_bar){
- Rect_f32_Pair pair = layout_file_bar_on_top(region, line_height);
- if(1){
- nasr_draw_file_bar(app, view_id, buffer, face_id, pair.a);
- }else{
- vim_draw_filebar(app, view_id, buffer, frame_info, face_id, pair.a);
+ draw_set_clip(app, layout.content_clip);
+ if(rect_width(layout.left_border) > 0.f){
+  draw_rectangle_fcolor(app, layout.left_border, 0.f, fcolor_id(defcolor_margin));
  }
- region = pair.b;
+ if(rect_width(layout.right_border) > 0.f){
+  draw_rectangle_fcolor(app, layout.right_border, 0.f, fcolor_id(defcolor_margin));
  }
-
- Rect_f32_Pair scrollbar_pair = byp_layout_scrollbars(region, digit_advance);
- i64 show_scrollbar = false;
- view_get_setting(app, view_id, ViewSetting_ShowScrollbar, &show_scrollbar);
- show_scrollbar &= byp_show_scrollbars;
- if(show_scrollbar){
- region = scrollbar_pair.a;
- }
- draw_set_clip(app, region);
-
- // Draw borders
- if(region.x0 > global_rect.x0){
- Rect_f32_Pair border_pair = rect_split_left_right(region, 2.f);
- draw_rectangle_fcolor(app, border_pair.a, 0.f, fcolor_id(defcolor_margin));
- region = border_pair.b;
- }
- if(region.x1 < global_rect.x1){
- Rect_f32_Pair border_pair = rect_split_left_right_neg(region, 2.f);
- draw_rectangle_fcolor(app, border_pair.b, 0.f, fcolor_id(defcolor_margin));
- region = border_pair.a;
- }
- region.y0 += 3.f;
-
-
  if(show_fps_hud){
- Rect_f32_Pair pair = layout_fps_hud_on_bottom(region, line_height);
- draw_fps_hud(app, frame_info, face_id, pair.max);
- region = pair.min;
- animate_in_n_milliseconds(app, 1000);
+  draw_fps_hud(app, frame_info, face_id, layout.fps);
+  animate_in_n_milliseconds(app, 1000);
  }
-
-
- Rect_f32_Pair pair = {};
-
- // NOTE(allen): layout line numbers
- b32 show_line_number_margins = def_get_config_b32(vars_save_string_lit("show_line_number_margins"));
- pair = (show_line_number_margins ?
- (byp_relative_numbers ?
- vim_line_number_margin(app, buffer, region, digit_advance) :
- layout_line_number_margin(app, buffer, region, digit_advance)) :
- rect_split_left_right(region, digit_advance));
- Rect_f32 line_number_rect = pair.min;
- region = pair.max;
 
  Buffer_Scroll scroll = view_get_buffer_scroll(app, view_id);
- Buffer_Point_Delta_Result delta = delta_apply(app, view_id, frame_info.animation_dt, scroll);
+ Buffer_Point_Delta_Result delta = {};
+ if(nasr_scroll_duration > 0.f){
+ delta = delta_apply(app, view_id, frame_info.animation_dt, scroll);
+ }else{
+ delta.point = scroll.target;
+ }
  if(!block_match_struct(&scroll.position, &delta.point)){
  Vec2_f32 d = view_point_difference(app, view_id, delta.point, scroll.position);
  vim_cur_cursor_pos -= d;
@@ -260,22 +274,22 @@ CUSTOM_DOC("Responding to a startup event")
  view_set_buffer_scroll(app, view_id, scroll, SetBufferScroll_NoCursorChange);
  }
  if(delta.still_animating){ animate_in_n_milliseconds(app, 0); }
- Text_Layout_ID text_layout_id = text_layout_create(app, buffer, region, scroll.position);
+ Text_Layout_ID text_layout_id = text_layout_create(app, buffer, layout.text, scroll.position);
 
- if(show_line_number_margins){
+ if(layout.show_numbers){
  if(byp_relative_numbers)
- vim_draw_rel_line_number_margin(app, view_id, buffer, face_id, text_layout_id, line_number_rect);
+ vim_draw_rel_line_number_margin(app, view_id, buffer, face_id, text_layout_id, layout.gutter);
  else
- vim_draw_line_number_margin(app, view_id, buffer, face_id, text_layout_id, line_number_rect);
+ vim_draw_line_number_margin(app, view_id, buffer, face_id, text_layout_id, layout.gutter);
  }else{
- draw_rectangle_fcolor(app, line_number_rect, 0.f, fcolor_id(defcolor_back));
+ draw_rectangle_fcolor(app, layout.gutter, 0.f, fcolor_id(defcolor_back));
  }
 
- if(show_scrollbar){
- byp_draw_scrollbars(app, view_id, buffer, text_layout_id, scrollbar_pair.b);
+ if(layout.show_scrollbar){
+ byp_draw_scrollbars(app, view_id, buffer, text_layout_id, layout.scrollbar);
  }
 
- byp_render_buffer(app, view_id, face_id, buffer, text_layout_id, region, frame_info);
+ byp_render_buffer(app, view_id, face_id, buffer, text_layout_id, layout.text, frame_info);
 
  text_layout_free(app, text_layout_id);
  draw_set_clip(app, prev_clip);
@@ -285,53 +299,7 @@ CUSTOM_DOC("Responding to a startup event")
  byp_buffer_region(Application_Links *app, View_ID view_id, Rect_f32 region){
  ProfileScope(app, "byp buffer region");
  Buffer_ID buffer = view_get_buffer(app, view_id, Access_Always);
- Face_ID face_id = get_face_id(app, 0);
- Face_Metrics metrics = get_face_metrics(app, face_id);
- f32 line_height = metrics.line_height;
- f32 digit_advance = metrics.decimal_digit_advance;
-
- Rect_f32 global_rect = global_get_screen_rectangle(app);
- f32 filebar_y = global_rect.y1 - 2.f*line_height - vim_cur_filebar_offset;
- if(region.y1 >= filebar_y){ region.y1 = filebar_y; }
-
- Query_Bar *space[32];
- Query_Bar_Ptr_Array query_bars = {};
- query_bars.ptrs = space;
- if(get_active_query_bars(app, view_id, ArrayCount(space), &query_bars)){
- region = layout_query_bar_on_bot(region, line_height, query_bars.count).min;
- }
-
- b64 showing_file_bar = false;
- if(view_get_setting(app, view_id, ViewSetting_ShowFileBar, &showing_file_bar) && showing_file_bar){
- region = layout_file_bar_on_top(region, line_height).max;
- }
-
- i64 show_scrollbar = false;
- view_get_setting(app, view_id, ViewSetting_ShowScrollbar, &show_scrollbar);
- if(byp_show_scrollbars && show_scrollbar){
- region = byp_layout_scrollbars(region, digit_advance).a;
- }
-
- if(region.x0 > global_rect.x0){
- region = rect_split_left_right(region, 2.f).b;
- }
- if(region.x1 < global_rect.x1){
- region = rect_split_left_right_neg(region, 2.f).a;
- }
- region.y0 += 3.f;
-
- if(show_fps_hud){
- region = layout_fps_hud_on_bottom(region, line_height).min;
- }
-
- b32 show_line_number_margins = def_get_config_b32(vars_save_string_lit("show_line_number_margins"));
- region = (show_line_number_margins ?
- (byp_relative_numbers ?
- vim_line_number_margin(app, buffer, region, digit_advance) :
- layout_line_number_margin(app, buffer, region, digit_advance)) :
- rect_split_left_right(region, digit_advance)).max;
-
- return region;
+ return byp_view_layout(app, view_id, buffer, get_face_id(app, 0), region).text;
  }
 
  BUFFER_HOOK_SIG(byp_file_save){
@@ -407,18 +375,6 @@ CUSTOM_DOC("Responding to a startup event")
  String_Const_u8 ext = string_file_extension(file_name);
  for (i32 i = 0; i < extensions.count; ++i){
  if (string_match(ext, extensions.strings[i])){
- if (string_match(ext, string_u8_litexpr("cpp"))    ||
- string_match(ext, string_u8_litexpr("h"))      ||
- string_match(ext, string_u8_litexpr("c"))      ||
- string_match(ext, string_u8_litexpr("hpp"))    ||
- string_match(ext, string_u8_litexpr("rs"))     ||
- string_match(ext, string_u8_litexpr("jr"))     ||
- string_match(ext, string_u8_litexpr("hlsl"))   ||
- string_match(ext, string_u8_litexpr("4coder")) ||
- string_match(ext, string_u8_litexpr("cc"))
- ){
- treat_as_code = true;
- }
  treat_as_code = true;
  break;
  }
@@ -460,19 +416,6 @@ CUSTOM_DOC("Responding to a startup event")
  b32 *wrap_lines_ptr = scope_attachment(app, scope, buffer_wrap_lines, b32);
  *wrap_lines_ptr = wrap_lines;
  }
-
- if (use_lexer){
- buffer_set_layout(app, buffer_id, layout_virt_indent_index_generic);
- }
- else{
- if (treat_as_code){
- buffer_set_layout(app, buffer_id, layout_virt_indent_literal_generic);
- }
- else{
- buffer_set_layout(app, buffer_id, layout_generic);
- }
- }
-
 
  fold_begin_buffer_inner(app, buffer_id);
  fold_set_layouts(app, buffer_id, use_lexer, treat_as_code);

@@ -476,14 +476,20 @@ VIM_COMMAND_SIG(vim_panel_new){
  }
 }
 
+CUSTOM_COMMAND_SIG(nasr_close_other_panels)
+CUSTOM_DOC("Close every panel except the active one.")
+{
+    View_ID keep = get_active_view(app, Access_Always);
+    for(;;){
+        View_ID v = get_next_view_looped_primary_panels(app, keep, Access_Always);
+        if(v == 0 || v == keep){ break; }
+        view_close(app, v);
+    }
+}
+
 VIM_COMMAND_SIG(vim_close_other_panels){
  vim_consume_number();
- View_ID keep = get_active_view(app, Access_Always);
- for(;;){
-  View_ID v = get_next_view_looped_primary_panels(app, keep, Access_Always);
-  if(v == 0 || v == keep){ break; }
-  view_close(app, v);
- }
+ nasr_close_other_panels(app);
 }
 
 VIM_COMMAND_SIG(vim_panel_equalize){

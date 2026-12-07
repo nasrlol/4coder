@@ -34,30 +34,13 @@ CUSTOM_DOC("Toggles buffer peek")
   vim_toggle_show_buffer_peek(app);
   }
 
-  function void
-  vim_scoll_buffer_peek_inner(Application_Links *app, f32 ratio){
-  Vim_Buffer_Peek_Entry *entry = vim_buffer_peek_list + vim_buffer_peek_index;
-  Buffer_ID buffer = buffer_identifier_to_id(app, entry->buffer_id);
-  Face_ID face_id = get_face_id(app, 0);
-  Face_Metrics metrics = get_face_metrics(app, face_id);
-  f32 line_height = metrics.line_height;
-  i64 total_lines = buffer_get_line_count(app, buffer);
-  if(total_lines <= 0){ return; }
-
-  Rect_f32 back_rect = vim_get_bottom_rect(app);
-  f32 lines_per_page = rect_height(back_rect) / line_height;
-  f32 current_line = entry->nxt_ratio*total_lines;
-  entry->nxt_ratio = (current_line + ratio*lines_per_page) / total_lines;
-  entry->nxt_ratio = clamp(f32(lines_per_page / total_lines), entry->nxt_ratio, 1.f);
-  }
-
   CUSTOM_COMMAND_SIG(vim_scoll_buffer_peek_up)
   CUSTOM_DOC("Scrolls buffer peek up")
-  { vim_scoll_buffer_peek_inner(app, -0.75f); }
+  { vim_scroll_peek_page(app, -0.75f); }
 
   CUSTOM_COMMAND_SIG(vim_scoll_buffer_peek_down)
   CUSTOM_DOC("Scrolls buffer peek down")
-  { vim_scoll_buffer_peek_inner(app,  0.75f); }
+  { vim_scroll_peek_page(app, 0.75f); }
 
   CUSTOM_COMMAND_SIG(right_adjust_view)
   CUSTOM_DOC("Sets the right size of the view near the x position of the cursor.")
@@ -510,33 +493,24 @@ CUSTOM_DOC("Toggles buffer peek")
   else{ vim_bounce(app); }
   }
 
-  VIM_COMMAND_SIG(vim_paste_after){
-  if(vim_state.params.selected_reg){
-  View_ID view = get_active_view(app, Access_ReadVisible);
-  Buffer_ID buffer = view_get_buffer(app, view, Access_ReadVisible);
-  vim_paste_new_line(app, view, buffer, vim_state.params.selected_reg, true);
-
-  Vim_Register *reg = vim_state.prev_params.selected_reg;
-  vim_state.params.command = vim_paste_after;
-  vim_state.prev_params = vim_state.params;
-  vim_state.prev_params.selected_reg = reg;
-  }
-  }
-
-  VIM_COMMAND_SIG(vim_paste_before){
-  if(vim_state.params.selected_reg){
-  View_ID view = get_active_view(app, Access_ReadVisible);
-  Buffer_ID buffer = view_get_buffer(app, view, Access_ReadVisible);
-  vim_paste_new_line(app, view, buffer, vim_state.params.selected_reg, false);
-
-  Vim_Register *reg = vim_state.prev_params.selected_reg;
-  vim_state.params.command = vim_paste_before;
-  vim_state.prev_params = vim_state.params;
-  vim_state.prev_params.selected_reg = reg;
-  }
+  function void vim_do_put(Application_Links *app, b32 after){
+   View_ID view = get_active_view(app, Access_ReadWriteVisible);
+   Buffer_ID buffer = view_get_buffer(app, view, Access_ReadWriteVisible);
+   i32 count = vim_consume_number();
+   Vim_Params repeat = vim_state.params;
+   repeat.command = vim_state.active_command;
+   repeat.do_insert = false;
+   if(buffer && vim_put_register(app, view, buffer, repeat.selected_reg, after, count)){
+    vim_state.prev_params = repeat;
+    vim_reset_state();
+   }else{
+    vim_default_register();
+   }
   }
 
-  // NOTE: This intentionally doesn't update selected register
+  VIM_COMMAND_SIG(vim_paste_after){ vim_do_put(app, true); }
+  VIM_COMMAND_SIG(vim_paste_before){ vim_do_put(app, false); }
+
   // NOTE(nasr): x/X delete [count] chars, never past the line bounds (no line joins)
   function void vim_backspace_char_inner(Application_Links *app, i32 offset){
   View_ID view = get_active_view(app, Access_ReadWriteVisible);
@@ -554,10 +528,22 @@ CUSTOM_DOC("Toggles buffer peek")
   i64 other = view_pos_from_relative_character(app, view, cursor.line, character + i64(offset)*N);
   Range_i64 range = Ii64(clamp(line_start, other, line_end), clamp(line_start, pos, line_end));
   if(range_size(range) > 0){
-  Scratch_Block scratch(app);
-  vim_register_copy(&vim_registers.small_delete, push_buffer_range(app, scratch, buffer, range));
-  vim_registers.small_delete.edit_type = EDIT_CharWise;
-  vim_update_registers(app);
+  Vim_Register *reg = vim_state.params.selected_reg;
+  if(reg){
+   if(reg->flags & REGISTER_ReadOnly){ vim_default_register(); return; }
+   reg->edit_type = EDIT_CharWise;
+   if(!vim_store_register_range(app, buffer, range, reg)){ vim_default_register(); return; }
+   if(reg->flags & REGISTER_Append){
+    Scratch_Block scratch(app);
+    vim_register_copy(&vim_registers.small_delete, push_buffer_range(app, scratch, buffer, range));
+    vim_registers.small_delete.edit_type = EDIT_CharWise;
+   }else{
+    vim_register_copy(&vim_registers.small_delete, reg);
+   }
+   if(reg != &vim_registers.unnamed){ vim_register_copy(&vim_registers.unnamed, reg); }
+   vim_finish_register_write(app, reg);
+  }
+  vim_default_register();
   buffer_replace_range(app, buffer, range, string_u8_empty);
   }
   }

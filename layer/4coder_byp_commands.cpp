@@ -1,8 +1,3 @@
-
-global Face_ID byp_small_italic_face;
-global Face_ID byp_minimal_face;
-
-
 global b32 byp_show_hex_colors;
 global b32 byp_relative_numbers;
 global b32 byp_show_scrollbars;
@@ -21,7 +16,7 @@ CUSTOM_DOC("Toggles value for `show_scrollbars`")
 { byp_show_scrollbars ^= 1; }
 
 CUSTOM_COMMAND_SIG(nasr_toggle_stock_filebar)
-CUSTOM_DOC("Toggles between the vim filebar and the stock 4coder filebar")
+CUSTOM_DOC("Toggles between the custom file bar and the stock 4coder file bar")
 { nasr_use_stock_filebar ^= 1; }
 
 CUSTOM_COMMAND_SIG(clear_jumps)
@@ -283,14 +278,14 @@ CUSTOM_DOC("Auto-indent and clean all loaded buffers")
  }
 
  function void
- byp_load_theme(String_Const_u8 theme_name){
- Color_Table *table_ptr = get_color_table_by_name(theme_name);
+ byp_load_theme(Application_Links *app, String_Const_u8 theme_name){
+ Color_Table *table_ptr = get_color_table_by_name(app, theme_name);
  if(table_ptr){ byp_copy_color_table(&target_color_table, *table_ptr); }
  }
 
  global Vim_Buffer_Peek_Entry BYP_peek_list[VIM_ADDITIONAL_PEEK] = {
- { buffer_identifier(string_u8_litexpr("*scratch*")), 1.f, 1.f },
- { buffer_identifier(string_u8_litexpr("todo.txt")),  1.f, 1.f },
+ { buffer_identifier(string_u8_litexpr("*scratch*")) },
+ { buffer_identifier(string_u8_litexpr("todo.txt")) },
  };
 
  CUSTOM_COMMAND_SIG(list_all_locations_of_selection)

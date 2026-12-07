@@ -40,11 +40,10 @@ enum{
  struct Parsed_Jump{
  b32 success;
  Name_Line_Column_Location location;
- i32 colon_position;
+ String_Const_u8 message;
+ b32 has_previous_heading;
  b32 is_sub_jump;
- b32 sub_jump_indented;
- b32 sub_jump_note;
- b32 is_ms_style;
+ b32 codepoint_column;
  b32 has_rust_arrow;
  };
 

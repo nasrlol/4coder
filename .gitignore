@@ -21,3 +21,6 @@ metadata_generator
 /build/4ed
 /build/4ed_app.so
 /build/build
+
+# direnv / nix dev shell cache
+.direnv/

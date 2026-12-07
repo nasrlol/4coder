@@ -1,14 +1,3 @@
-CUSTOM_COMMAND_SIG(nasr_close_other_panels)
-CUSTOM_DOC("Close every panel except the active one.")
-{
-    View_ID keep = get_active_view(app, Access_Always);
-    for(;;){
-        View_ID v = get_next_view_looped_primary_panels(app, keep, Access_Always);
-        if(v == 0 || v == keep){ break; }
-        view_close(app, v);
-    }
-}
-
 function void
 byp_essential_mapping(Mapping *mapping, i64 global_id, i64 file_id, i64 code_id){
     MappingScope();
@@ -18,7 +7,7 @@ byp_essential_mapping(Mapping *mapping, i64 global_id, i64 file_id, i64 code_id)
     BindCore(startup, CoreCode_Startup);
     BindCore(try_exit, CoreCode_TryExit);
     BindCore(clipboard_record_clip, CoreCode_NewClipboardContents);
-    BindMouseWheel(mouse_wheel_scroll);
+    BindMouseWheel(vim_mouse_wheel_scroll);
     BindMouseWheel(mouse_wheel_change_face_size, KeyCode_Control);
 
     SelectMap(file_id);
@@ -47,10 +36,6 @@ byp_vim_bindings(Application_Links *app){
     VimBind(N|MAP, vim_line_start,                               (Sft|KeyCode_0));
     VimBind(N|MAP, move_line_up,                                 (Alt|KeyCode_K));
     VimBind(N|MAP, move_line_down,                               (Alt|KeyCode_J));
-
-    VimBind(N|MAP, goto_next_jump,                               (Alt|KeyCode_N));
-    VimBind(N|MAP, goto_prev_jump,                               (Alt|Sft|KeyCode_N));
-    VimBind(N|MAP, goto_first_jump,                              (Alt|Sft|KeyCode_M));
 
     VimBind(N|MAP, vim_switch_lister,                            (Alt|Sft|KeyCode_P));
     VimBind(N|MAP, interactive_switch_buffer,                    (Alt|KeyCode_P));
@@ -121,9 +106,7 @@ byp_vim_bindings(Application_Links *app){
     VimBind(N|MAP, interactive_open_or_new,                      SUB_NasrCtlX, (Ctl|KeyCode_F));
     VimBind(N|MAP, save,                                         SUB_NasrCtlX, (Ctl|KeyCode_S));
     VimBind(N|MAP, save_all_dirty_buffers,                       SUB_NasrCtlX, KeyCode_S);
-    VimBind(N|MAP, execute_any_cli,                              SUB_NasrCtlX, (Ctl|KeyCode_E));
-        VimBind(N|MAP, interactive_kill_buffer,                      SUB_NasrCtlX, KeyCode_K);
-
+    VimBind(N|MAP, execute_cli_with_output_buffer,               SUB_NasrCtlX, (Ctl|KeyCode_E));
 
 #undef I
 #undef N
@@ -214,4 +197,107 @@ byp_default_bindings(Mapping *mapping, i64 global_id, i64 file_id, i64 code_id){
     ParentMap(file_id);
 
     Bind(nasr_complete,                                 KeyCode_Tab);
+}
+
+function String8
+byp_shortcut_key(Arena *arena, u64 key){
+    u32 code = (u32)(key & bitmask_8);
+    bool shifted = (key & KeyMod_Sft) != 0;
+    bool modified = (key & (KeyMod_Ctl|KeyMod_Alt|KeyMod_Cmd|KeyMod_Mnu)) != 0;
+    bool printable = code >= KeyCode_A && code <= KeyCode_BackwardSlash && code != KeyCode_Space;
+    const char *name = key_code_name[code];
+    if (printable && (!modified || code > KeyCode_Z)){
+        name = keycode_lut[code + (shifted && !modified ? KeyCode_COUNT : 0)];
+    }
+    return push_stringf(arena, "%s%s%s%s%s%s", key & KeyMod_Ctl ? "Ctrl+" : "",
+                        key & KeyMod_Alt ? "Alt+" : "", key & KeyMod_Cmd ? "Cmd+" : "",
+                        key & KeyMod_Mnu ? "Menu+" : "", shifted && (modified || !printable) ? "Shift+" : "", name);
+}
+
+function String8
+byp_command_shortcuts(Arena *arena, Command_Lister_Status_Rule *rule, Custom_Command_Function *cmd, Command_Trigger_List triggers){
+    struct Shortcut{
+        Shortcut *next;
+        String8 text;
+        u32 modes;
+    };
+    Shortcut *first = 0, *last = 0;
+    const u32 all_modes = (1u << VIM_MODE_COUNT) - 1;
+    auto add = [&](String8 text, u32 modes){
+        for (Shortcut *s = first; s; s = s->next){
+            if (string_match(s->text, text)){ s->modes |= modes; return; }
+        }
+        Shortcut *s = push_array_zero(arena, Shortcut, 1);
+        s->text = text;
+        s->modes = modes;
+        sll_queue_push(first, last, s);
+    };
+
+    for (Command_Trigger *t = triggers.first; t; t = t->next){
+        Input_Event event = map_trigger_as_event(t);
+        bool in_buffer = map_get_binding_recursive(rule->mapping, rule->map_id, &event).custom == cmd;
+        if (t->kind != InputEventKind_KeyStroke){
+            if (in_buffer){
+                String8List parts = {};
+                command_trigger_stringize(arena, &parts, t);
+                add(string_list_flatten(arena, parts), all_modes);
+            }
+            continue;
+        }
+        bool global_binding = map_get_binding_non_recursive(rule->mapping, vars_save_string_lit("keys_global"), &event).custom == cmd;
+        u64 key = vim_binding_key(&event);
+        for (i32 mode = 0; mode < VIM_MODE_COUNT; ++mode){
+            u64 bound = 0;
+            if ((mode == VIM_Insert ? in_buffer : global_binding) && !table_read(&vim_maps[mode], key, &bound)){
+                add(byp_shortcut_key(arena, key), 1u << mode);
+            }
+        }
+    }
+
+    // Resolve each prefix through the live root map too, including a remapped leader.
+    Custom_Command_Function *openers[] = {0, vim_submode_g, vim_submode_z, vim_submode_leader, nasr_vim_submode_ctlx, vim_submode_w};
+    static_assert(ArrayCount(openers) == VIM_SUBMODE_COUNT, "Missing Vim prefix command");
+    for (i32 mode = 0; mode < VIM_MODE_COUNT; ++mode){
+        Table_u64_u64 *root = vim_maps + mode;
+        for (i32 sub = SUB_None; sub < VIM_SUBMODE_COUNT; ++sub){
+            Table_u64_u64 *map = root + sub*VIM_MODE_COUNT;
+            for (u32 i = 0; i < map->slot_count; ++i){
+                u64 key = map->keys[i];
+                if (key == table_empty_key || key == table_erased_key || map->vals[i] != PtrAsInt(cmd)){ continue; }
+                if (sub == SUB_None){
+                    add(byp_shortcut_key(arena, key), 1u << mode);
+                    continue;
+                }
+                // Mode-independent controls such as Escape are installed in every prefix map.
+                bool universal = true;
+                for (i32 other = SUB_None; other < VIM_SUBMODE_COUNT && universal; ++other){
+                    u64 bound = 0;
+                    universal = table_read(root + other*VIM_MODE_COUNT, key, &bound) && bound == PtrAsInt(cmd);
+                }
+                if (universal){ continue; }
+                for (u32 j = 0; j < root->slot_count; ++j){
+                    u64 prefix = root->keys[j];
+                    if (prefix == table_empty_key || prefix == table_erased_key || root->vals[j] != PtrAsInt(openers[sub])){ continue; }
+                    add(push_stringf(arena, "%S %S", byp_shortcut_key(arena, prefix), byp_shortcut_key(arena, key)), 1u << mode);
+                }
+            }
+        }
+    }
+
+    String8List labels = {};
+    const char *groups[] = {"", "Normal", "Insert", "Normal/Insert", "Visual", "Normal/Visual", "Insert/Visual", ""};
+    for (u32 modes = all_modes; modes > 0; --modes){
+        bool started = false;
+        for (Shortcut *s = first; s; s = s->next){
+            if (s->modes != modes){ continue; }
+            if (started){ string_list_push(arena, &labels, str8_lit(", ")); }
+            else{
+                if (labels.first){ string_list_push(arena, &labels, str8_lit("  |  ")); }
+                if (modes != all_modes){ string_list_pushf(arena, &labels, "%s: ", groups[modes]); }
+                started = true;
+            }
+            string_list_push(arena, &labels, s->text);
+        }
+    }
+    return string_list_flatten(arena, labels);
 }

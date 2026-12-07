@@ -34,47 +34,22 @@ draw__extend_group_vertex_memory(Arena *arena, Render_Vertex_List *list, i32 siz
     return(node);
 }
 
-internal void
-draw__write_vertices_in_current_group(Render_Target *target, Render_Vertex *vertices, i32 count){
-    if (count > 0){
-        Render_Group *group = target->group_last;
-        if (group == 0){
-            draw__begin_new_group(target);
-            group = target->group_last;
-        }
-        
-        Render_Vertex_List *list = &group->vertex_list;
-        
-        Render_Vertex_Array_Node *last = list->last;
-        
-        Render_Vertex *tail_vertex = 0;
-        i32 tail_count = 0;
-        if (last != 0){
-            tail_vertex = last->vertices + last->vertex_count;
-            tail_count = last->vertex_max - last->vertex_count;
-        }
-        
-        i32 base_vertex_max = 64;
-        i32 transfer_count = clamp_top(count, tail_count);
-        if (transfer_count > 0){
-            block_copy_dynamic_array(tail_vertex, vertices, transfer_count);
-            last->vertex_count += transfer_count;
-            list->vertex_count += transfer_count;
-            base_vertex_max = last->vertex_max;
-        }
-        
-        i32 count_left_over = count - transfer_count;
-        if (count_left_over > 0){
-            Render_Vertex *vertices_left_over = vertices + transfer_count;
-            
-            i32 next_node_size = (base_vertex_max + count_left_over)*2;
-            Render_Vertex_Array_Node *memory = draw__extend_group_vertex_memory(&target->arena, list, next_node_size);
-            block_copy_dynamic_array(memory->vertices, vertices_left_over, count_left_over);
-            memory->vertex_count += count_left_over;
-            list->vertex_count += count_left_over;
-        }
-        
+internal Render_Vertex*
+draw__reserve_quad(Render_Target *target){
+    if (target->group_last == 0){
+        draw__begin_new_group(target);
     }
+    Render_Vertex_List *list = &target->group_last->vertex_list;
+    Render_Vertex_Array_Node *last = list->last;
+    const i32 quad_vertices = 6;
+    if (last == 0 || last->vertex_max - last->vertex_count < quad_vertices){
+        i32 capacity = (last == 0 ? 144 : last->vertex_max*2);
+        last = draw__extend_group_vertex_memory(&target->arena, list, capacity);
+    }
+    Render_Vertex *vertices = last->vertices + last->vertex_count;
+    last->vertex_count += quad_vertices;
+    list->vertex_count += quad_vertices;
+    return(vertices);
 }
 
 internal void
@@ -109,7 +84,19 @@ draw_set_clip(Render_Target *target, Rect_f32 clip_box){
 
 internal void
 begin_frame(Render_Target *target, void *font_set){
-    linalloc_clear(&target->arena);
+    // The first allocation is a render group. Reuse its arena chunk across
+    // frames and release any additional chunks needed by unusually large frames.
+    Arena *arena = &target->arena;
+    Cursor_Node *chunk = arena->cursor_node;
+    if (chunk != 0){
+        while (chunk->prev != 0){
+            Cursor_Node *prev = chunk->prev;
+            base_free(arena->base_allocator, chunk);
+            chunk = prev;
+        }
+        linalloc_clear(&chunk->cursor);
+        arena->cursor_node = chunk;
+    }
     target->group_first = 0;
     target->group_last = 0;
     target->current_face_id = 0;
@@ -141,22 +128,15 @@ draw_rectangle_outline(Render_Target *target, Rect_f32 rect, f32 roundness, f32 
         thickness = clamp_bot(1.f, thickness);
         f32 half_thickness = thickness*0.5f;
         
-        Render_Vertex vertices[6] = {};
-        vertices[0].xy = V2f32(rect.x0, rect.y0);
-        vertices[1].xy = V2f32(rect.x1, rect.y0);
-        vertices[2].xy = V2f32(rect.x0, rect.y1);
-        vertices[3].xy = V2f32(rect.x1, rect.y0);
-        vertices[4].xy = V2f32(rect.x0, rect.y1);
-        vertices[5].xy = V2f32(rect.x1, rect.y1);
-        
         Vec2_f32 center = rect_center(rect);
-        for (i32 i = 0; i < ArrayCount(vertices); i += 1){
-            vertices[i].uvw = V3f32(center.x, center.y, roundness);
-            vertices[i].color = color;
-            vertices[i].half_thickness = half_thickness;
-        }
-        
-        draw__write_vertices_in_current_group(target, vertices, ArrayCount(vertices));
+        Vec3_f32 uvw = V3f32(center.x, center.y, roundness);
+        Render_Vertex *vertices = draw__reserve_quad(target);
+        vertices[0] = {V2f32(rect.x0, rect.y0), uvw, color, half_thickness};
+        vertices[1] = {V2f32(rect.x1, rect.y0), uvw, color, half_thickness};
+        vertices[2] = {V2f32(rect.x0, rect.y1), uvw, color, half_thickness};
+        vertices[3] = vertices[1];
+        vertices[4] = vertices[2];
+        vertices[5] = {V2f32(rect.x1, rect.y1), uvw, color, half_thickness};
     }
 }
 
@@ -177,16 +157,11 @@ draw_font_glyph(Render_Target *target, Face *face, u32 codepoint, Vec2_f32 p,
         glyph_index = 0;
     }
     Glyph_Bounds bounds = face->bounds[glyph_index];
-    Vec3_f32 texture_dim = face->texture_dim;
-    
-    Render_Vertex vertices[6] = {};
-    
-    Rect_f32 uv = bounds.uv;
-    vertices[0].uvw = V3f32(uv.x0, uv.y0, bounds.w);
-    vertices[1].uvw = V3f32(uv.x1, uv.y0, bounds.w);
-    vertices[2].uvw = V3f32(uv.x0, uv.y1, bounds.w);
-    vertices[5].uvw = V3f32(uv.x1, uv.y1, bounds.w);
-    
+    // Whitespace and other empty bitmaps still advance the text cursor.
+    if (bounds.xy_off.x0 == bounds.xy_off.x1 || bounds.xy_off.y0 == bounds.xy_off.y1){
+        return;
+    }
+
     Vec2_f32 y_axis = V2f32(-x_axis.y, x_axis.x);
     Vec2_f32 x_min = bounds.xy_off.x0*x_axis;
     Vec2_f32 x_max = bounds.xy_off.x1*x_axis;
@@ -194,66 +169,23 @@ draw_font_glyph(Render_Target *target, Face *face, u32 codepoint, Vec2_f32 p,
     Vec2_f32 y_max = bounds.xy_off.y1*y_axis;
     Vec2_f32 p_x_min = p + x_min;
     Vec2_f32 p_x_max = p + x_max;
-    vertices[0].xy = p_x_min + y_min;
-    vertices[1].xy = p_x_max + y_min;
-    vertices[2].xy = p_x_min + y_max;
-    vertices[5].xy = p_x_max + y_max;
-    
-    /* NOTE simon (26/09/24): We don't use rect_overlap here because the text rect is not guaranteed to be axis aligned. */
-    b32 draw = rect_contains_point( target->current_clip_box, vertices[ 0 ].xy );
-    draw  = draw || rect_contains_point( target->current_clip_box, vertices[ 1 ].xy );
-    draw  = draw || rect_contains_point( target->current_clip_box, vertices[ 2 ].xy );
-    draw  = draw || rect_contains_point( target->current_clip_box, vertices[ 5 ].xy );
-    
-    if ( draw ) {
-    
-#if 0    
-        Vec2_f32 xy_min = p + bounds.xy_off.x0*x_axis + bounds.xy_off.y0*y_axis;
-        Vec2_f32 xy_max = p + bounds.xy_off.x1*x_axis + bounds.xy_off.y1*y_axis;
-        
-        vertices[0].xy = V2f32(xy_min.x, xy_min.y);
-        vertices[1].xy = V2f32(xy_max.x, xy_min.y);
-        vertices[2].xy = V2f32(xy_min.x, xy_max.y);
-        vertices[5].xy = V2f32(xy_max.x, xy_max.y);
-#endif
-        
-#if 0    
-        if (!HasFlag(flags, GlyphFlag_Rotate90)){
-            Rect_f32 xy = Rf32(p + bounds.xy_off.p0, p + bounds.xy_off.p1);
-            
-            vertices[0].xy  = V2f32(xy.x0, xy.y1);
-            vertices[0].uvw = V3f32(uv.x0, uv.y1, bounds.w);
-            vertices[1].xy  = V2f32(xy.x1, xy.y1);
-            vertices[1].uvw = V3f32(uv.x1, uv.y1, bounds.w);
-            vertices[2].xy  = V2f32(xy.x0, xy.y0);
-            vertices[2].uvw = V3f32(uv.x0, uv.y0, bounds.w);
-            vertices[5].xy  = V2f32(xy.x1, xy.y0);
-            vertices[5].uvw = V3f32(uv.x1, uv.y0, bounds.w);
-        }
-        else{
-            Rect_f32 xy = Rf32(p.x - bounds.xy_off.y1, p.y + bounds.xy_off.x0,
-                               p.x - bounds.xy_off.y0, p.y + bounds.xy_off.x1);
-            
-            vertices[0].xy  = V2f32(xy.x0, xy.y1);
-            vertices[0].uvw = V3f32(uv.x1, uv.y1, bounds.w);
-            vertices[1].xy  = V2f32(xy.x1, xy.y1);
-            vertices[1].uvw = V3f32(uv.x1, uv.y0, bounds.w);
-            vertices[2].xy  = V2f32(xy.x0, xy.y0);
-            vertices[2].uvw = V3f32(uv.x0, uv.y1, bounds.w);
-            vertices[5].xy  = V2f32(xy.x1, xy.y0);
-            vertices[5].uvw = V3f32(uv.x0, uv.y0, bounds.w);
-        }
-#endif
-        
+    Vec2_f32 p0 = p_x_min + y_min;
+    Vec2_f32 p1 = p_x_max + y_min;
+    Vec2_f32 p2 = p_x_min + y_max;
+    Vec2_f32 p5 = p_x_max + y_max;
+
+    // Glyphs may be rotated, so clip against their four corners.
+    Rect_f32 clip = target->current_clip_box;
+    if (rect_contains_point(clip, p0) || rect_contains_point(clip, p1) ||
+        rect_contains_point(clip, p2) || rect_contains_point(clip, p5)){
+        Rect_f32 uv = bounds.uv;
+        Render_Vertex *vertices = draw__reserve_quad(target);
+        vertices[0] = {p0, V3f32(uv.x0, uv.y0, bounds.w), color, 0.f};
+        vertices[1] = {p1, V3f32(uv.x1, uv.y0, bounds.w), color, 0.f};
+        vertices[2] = {p2, V3f32(uv.x0, uv.y1, bounds.w), color, 0.f};
         vertices[3] = vertices[1];
         vertices[4] = vertices[2];
-        
-        for (i32 i = 0; i < ArrayCount(vertices); i += 1){
-            vertices[i].color = color;
-            vertices[i].half_thickness = 0.f;
-        }
-        
-        draw__write_vertices_in_current_group(target, vertices, ArrayCount(vertices));
+        vertices[5] = {p5, V3f32(uv.x1, uv.y1, bounds.w), color, 0.f};
     }
 }
 

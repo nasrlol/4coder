@@ -39,6 +39,20 @@ vim_get_rel_block_rect(Application_Links *app, View_ID view, Buffer_ID buffer, R
  return rect_union(min_rect, max_rect);
  }
 
+ function String_Const_u8
+ vim_line_break(Application_Links *app, Buffer_ID buffer){
+  Managed_Scope scope = buffer_get_managed_scope(app, buffer);
+  Line_Ending_Kind *kind = scope_attachment(app, scope, buffer_eol_setting, Line_Ending_Kind);
+  return kind && *kind == LineEndingKind_CRLF ? string_u8_litexpr("\r\n") : string_u8_litexpr("\n");
+ }
+
+ function i64
+ vim_line_content_end(Application_Links *app, Buffer_ID buffer, i64 line){
+  i64 end = get_line_end_pos(app, buffer, line);
+  if(end > 0 && buffer_get_char(app, buffer, end-1) == '\r'){ --end; }
+  return end;
+ }
+
  // NOTE(nasr): the part of `line` covered by the block. An x past the end of a line resolves to
  // that line's newline (it has a layout item), so a blank line, or one that ends before the
  // block, used to yield "\n" and add an extra row to the register -> clamp to the line end
@@ -48,23 +62,21 @@ vim_get_rel_block_rect(Application_Links *app, View_ID view, Buffer_ID buffer, R
  Vec2_f32 min_point = block_rect.p0 + V2f32(0, line_advance*(line-line_min));
  Vec2_f32 max_point = min_point + V2f32(wid,0);
  i64 min_pos = view_pos_at_relative_xy(app, view, line_min, min_point);
- i64 max_pos = view_pos_at_relative_xy(app, view, line_min, max_point)+1;
- i64 line_end = get_line_end_pos(app, buffer, line);
+ i64 last_pos = view_pos_at_relative_xy(app, view, line_min, max_point);
+ i64 max_pos = view_set_pos_by_character_delta(app, view, last_pos, 1);
+ i64 line_end = vim_line_content_end(app, buffer, line);
  if(min_pos >= line_end){ return Ii64(line_end); }
  return Ii64(min_pos, Min(max_pos, line_end));
  }
 
- function void
+ function b32
  vim_block_copy(Application_Links *app, View_ID view, Buffer_ID buffer, Range_i64 range, Vim_Register *reg){
  if(reg->flags & REGISTER_ReadOnly){
  vim_state.chord_resolved = bitmask_2;
  Scratch_Block scratch(app);
  vim_set_bottom_text(push_stringf(scratch, "Register %c is Read Only", vim_get_register_char(reg)));
- return;
+ return false;
  }
- reg->edit_type = EDIT_Block;
- reg->flags |= (REGISTER_Set|REGISTER_Updated);
- print_message(app, string_u8_litexpr("Block copy\n"));
  i64 line_min = get_line_number_from_pos(app, buffer, range.min);
  i64 line_max = get_line_number_from_pos(app, buffer, range.max);
  Rect_f32 block_rect = vim_get_rel_block_rect(app, view, buffer, range, line_min);
@@ -80,11 +92,10 @@ vim_get_rel_block_rect(Application_Links *app, View_ID view, Buffer_ID buffer, R
 
  b32 valid = true;
  if(size >= reg->data.cap){ valid = vim_realloc_string(&reg->data, size); }
- if(!valid){ return; }
- Scratch_Block scratch(app);
+ if(!valid){ return false; }
 
  reg->data.size = 0;
- for(i64 i=line_max; i>=line_min; i--){
+ for(i64 i=line_min; i<=line_max; i++){
  Range_i64 line_range = vim_block_line_range(app, view, buffer, line_min, block_rect, line_advance, wid, i);
  if(range_size(line_range) > 0){
  buffer_read_range(app, buffer, line_range, reg->data.str + reg->data.size);
@@ -93,15 +104,19 @@ vim_get_rel_block_rect(Application_Links *app, View_ID view, Buffer_ID buffer, R
  reg->data.size += range_size(line_range) + 1;
  reg->data.str[reg->data.size-1] = '\n';
  }
+ reg->edit_type = EDIT_Block;
+ reg->flags |= (REGISTER_Set|REGISTER_Updated);
+ vim_finish_register_write(app, reg);
+ return true;
  }
 
  function void
- vim_block_paste(Application_Links *app, View_ID view, Buffer_ID buffer, Vim_Register *reg){
+ vim_block_paste(Application_Links *app, View_ID view, Buffer_ID buffer, Vim_Register *reg, i32 count = 1){
  i64 cursor_pos = view_get_cursor_pos(app, view);
 
  History_Group group = history_group_begin(app, buffer);
 
- // NOTE(nasr): one register row per '\n'; rows are stored bottom-up (row 0 = last line)
+ // Store rows in reading order for the clipboard and apply edits from the bottom up.
  u8 *data = reg->data.str;
  u64 data_size = reg->data.size;
  i64 row_count = 0;
@@ -123,9 +138,10 @@ vim_get_rel_block_rect(Application_Links *app, View_ID view, Buffer_ID buffer, R
  i64 line_count = buffer_get_line_count(app, buffer);
  if(row_count > 0 && line_max > line_count){
  i64 extra = line_max - line_count;
- u8 *newlines = push_array(scratch, u8, extra);
- for(i64 i = 0; i < extra; i += 1){ newlines[i] = '\n'; }
- buffer_replace_range(app, buffer, Ii64(buffer_get_size(app, buffer)), SCu8(newlines, extra));
+ String_Const_u8 eol = vim_line_break(app, buffer);
+ u8 *newlines = push_array(scratch, u8, extra*eol.size);
+ for(i64 i = 0; i < extra; i += 1){ block_copy(newlines + i*eol.size, eol.str, eol.size); }
+ buffer_replace_range(app, buffer, Ii64(buffer_get_size(app, buffer)), SCu8(newlines, extra*eol.size));
  }
 
  f32 x = view_relative_xy_of_pos(app, view, line_min, cursor_pos).x;
@@ -133,17 +149,18 @@ vim_get_rel_block_rect(Application_Links *app, View_ID view, Buffer_ID buffer, R
  if(space < 1.f){ space = 1.f; }
  ARGB_Color argb = fcolor_resolve(fcolor_id(defcolor_paste));
 
- u64 row_start = 0;
- for(i64 i=line_max; i>=line_min && row_start < data_size; i--){
- u64 row_end = row_start;
- while(row_end < data_size && data[row_end] != '\n'){ row_end += 1; }
+ u64 row_limit = data_size;
+ for(i64 i=line_max; i>=line_min && row_limit > 0; i--){
+ u64 row_end = row_limit - 1;
+ u64 row_start = row_end;
+ while(row_start > 0 && data[row_start-1] != '\n'){ row_start -= 1; }
  String_Const_u8 row = SCu8(data + row_start, row_end - row_start);
- row_start = row_end + 1;
+ row_limit = row_start;
 
  // an x past the end of the line resolves to its newline, so short and blank lines land at
  // the line end; pad those out to the block column with spaces
  i64 line_start = get_line_start_pos(app, buffer, i);
- i64 line_end = get_line_end_pos(app, buffer, i);
+ i64 line_end = vim_line_content_end(app, buffer, i);
  f32 y = view_relative_xy_of_pos(app, view, line_min, line_start).y;
  i64 pos = view_pos_at_relative_xy(app, view, line_min, V2f32(x, y));
  pos = Max(line_start, Min(pos, line_end));
@@ -160,12 +177,11 @@ vim_get_rel_block_rect(Application_Links *app, View_ID view, Buffer_ID buffer, R
  }
 
  String_Const_u8 text = row;
- if(pad_before > 0 || pad_after > 0){
- u64 size = pad_before + row.size + pad_after;
+ if(count > 1 || pad_before > 0 || pad_after > 0){
+ u64 size = pad_before + (count-1)*row_width + row.size + pad_after;
  u8 *str = push_array(scratch, u8, size);
- for(u64 j = 0; j < pad_before; j += 1){ str[j] = ' '; }
- block_copy(str + pad_before, row.str, row.size);
- for(u64 j = pad_before + row.size; j < size; j += 1){ str[j] = ' '; }
+ block_fill_u8(str, size, ' ');
+ for(i32 j = 0; j < count; ++j){ block_copy(str + pad_before + j*row_width, row.str, row.size); }
  text = SCu8(str, size);
  }
 
@@ -188,7 +204,6 @@ vim_get_rel_block_rect(Application_Links *app, View_ID view, Buffer_ID buffer, R
  {
  if(vim_state.params.selected_reg){
  vim_block_copy(app, view, buffer, range, vim_state.params.selected_reg);
- vim_update_registers(app);
  vim_state.params.selected_reg = 0;
  }
  if(params->request == REQUEST_Yank){ return; }

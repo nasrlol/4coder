@@ -13,6 +13,7 @@ internal void
 text_layout_init(Thread_Context *tctx, Text_Layout_Container *container){
     block_zero_struct(container);
     container->node_arena = make_arena_system();
+    container->spare_color_arena = make_arena_system();
     container->table = make_table_u64_u64(tctx->allocator, 20);
 }
 
@@ -29,25 +30,37 @@ text_layout_new__alloc_layout(Text_Layout_Container *container){
 }
 
 internal void
-text_layout_release(Thread_Context *tctx, Models *models, Text_Layout_Container *container, Text_Layout *layout){
-    Arena arena = *layout->arena;
-    linalloc_clear(&arena);
+text_layout_release(Text_Layout_Container *container, Text_Layout *layout){
+    Arena *arena = &layout->color_arena;
+    Cursor_Node *chunk = arena->cursor_node;
+    // Keep at most one small color buffer for the next layout. Large visible
+    // ranges and multiple live layouts still own and release their own storage.
+    if (container->spare_color_arena.cursor_node == 0 &&
+        chunk != 0 && chunk->prev == 0 && chunk->cursor.cap <= KB(20)){
+        linalloc_clear(&chunk->cursor);
+        container->spare_color_arena.cursor_node = chunk;
+    }
+    else{
+        linalloc_clear(arena);
+    }
     sll_stack_push(container->free_nodes, layout);
 }
 
 internal Text_Layout_ID
-text_layout_new(Text_Layout_Container *container, Arena *arena,
+text_layout_new(Text_Layout_Container *container,
                 Buffer_ID buffer_id, Buffer_Point point,
                 Range_i64 visible_range, Range_i64 visible_line_number_range,
-                Rect_f32 rect, ARGB_Color *item_colors, Layout_Function *layout_func){
+                Rect_f32 rect, Layout_Function *layout_func){
     Text_Layout *new_layout_data = text_layout_new__alloc_layout(container);
-    new_layout_data->arena = arena;
+    new_layout_data->color_arena = container->spare_color_arena;
+    container->spare_color_arena.cursor_node = 0;
     new_layout_data->buffer_id = buffer_id;
     new_layout_data->point = point;
     new_layout_data->visible_range = visible_range;
     new_layout_data->visible_line_number_range = visible_line_number_range;
     new_layout_data->rect = rect;
-    new_layout_data->item_colors = item_colors;
+    new_layout_data->item_colors = push_array_zero(&new_layout_data->color_arena, ARGB_Color,
+                                                  range_size_inclusive(visible_range));
     new_layout_data->layout_func = layout_func;
     Text_Layout_ID new_id = ++container->id_counter;
     table_insert(&container->table, new_id, (u64)PtrAsInt(new_layout_data));
@@ -67,14 +80,14 @@ text_layout_get(Text_Layout_Container *container, Text_Layout_ID id){
 }
 
 internal b32
-text_layout_erase(Thread_Context *tctx, Models *models, Text_Layout_Container *container, Text_Layout_ID id){
+text_layout_erase(Text_Layout_Container *container, Text_Layout_ID id){
     b32 result = false;
     Table_Lookup lookup = table_lookup(&container->table, id);
     if (lookup.found_match){
         u64 ptr_val = 0;
         table_read(&container->table, lookup, &ptr_val);
         Text_Layout *ptr = (Text_Layout*)IntAsPtr(ptr_val);
-        text_layout_release(tctx, models, container, ptr);
+        text_layout_release(container, ptr);
         table_erase(&container->table, lookup);
         result = true;
     }

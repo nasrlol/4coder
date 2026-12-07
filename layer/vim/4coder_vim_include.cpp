@@ -11,6 +11,7 @@
 #include "4coder_vim_search.cpp"
 
 #include "4coder_folds.hpp"
+#include "4coder_vim_peek.cpp"
 #include "4coder_vim_commands.cpp"
 #include "4coder_vim_window.cpp"
 #include "4coder_nasr_vim_multiline.cpp"

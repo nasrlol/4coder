@@ -136,6 +136,10 @@ nasr_draw_file_bar(Application_Links *app, View_ID view_id, Buffer_ID buffer, Fa
  push_fancy_string(scratch, &left, base_color, string_u8_litexpr("  "));
  push_fancy_string(scratch, &left, base_color, push_buffer_unique_name(app, scratch, buffer));
  push_fancy_stringf(scratch, &left, base_color, "  (%.*s)", string_expand(nasr_language_name(nasr_buffer_language(app, buffer))));
+ // NOTE(nasr): a project .envrc (nix dev shell) is loaded into the environment, see 4coder_nasr_direnv.cpp
+ if (nasr_direnv.active){
+  push_fancy_string(scratch, &left, base_color, string_u8_litexpr("  env"));
+ }
 
  if (is_active){
   if (vim_state.macro_char){
@@ -331,8 +335,7 @@ nasr_draw_file_bar(Application_Links *app, View_ID view_id, Buffer_ID buffer, Fa
  }
 
  function void
- nasr_draw_pos_context_signature(Application_Links *app, Face_ID face, Face_Metrics metrics, f32 padding,
- Rect_f32 view_rect, Vec2_f32 *tooltip_position,
+ nasr_draw_pos_context_signature(Application_Links *app, Rect_f32 view_rect, Vec2_f32 *tooltip_position,
  Buffer_ID def_buffer, Range_i64 def_pos, i32 arg_idx)
  {
  Scratch_Block scratch(app);
@@ -408,6 +411,9 @@ nasr_draw_file_bar(Application_Links *app, View_ID view_id, Buffer_ID buffer, Fa
  Token_Array definition_tokens = token_array_from_text(app, scratch, definition_string);
 
  // NOTE: Calculate needed size for this tooltip.
+ Face_ID face = byp_get_annotation_face(app);
+ Face_Metrics metrics = get_face_metrics(app, face);
+ f32 padding = 4.f;
  f32 max_x = view_rect.x1-view_rect.x0;
  Vec2_f32 end_draw_position = nasr_draw_pos_context_tokens(app, face, definition_string, definition_tokens,
  false, 0, V2f32(0, 0), max_x);
@@ -452,14 +458,13 @@ nasr_draw_file_bar(Application_Links *app, View_ID view_id, Buffer_ID buffer, Fa
  }
 
  function void
- nasr_draw_pos_context_call(Application_Links *app, Face_ID face, Face_Metrics metrics, f32 padding,
- Rect_f32 view_rect, Vec2_f32 *tooltip_position,
+ nasr_draw_pos_context_call(Application_Links *app, Rect_f32 view_rect, Vec2_f32 *tooltip_position,
  String_Const_u8 query, i32 arg_idx)
  {
  Buffer_ID def_buffer = 0;
  Range_i64 def_pos = {};
  if(!nasr_code_index_find_function_note(app, query, &def_buffer, &def_pos)){ return; }
- nasr_draw_pos_context_signature(app, face, metrics, padding, view_rect, tooltip_position,
+ nasr_draw_pos_context_signature(app, view_rect, tooltip_position,
  def_buffer, def_pos, arg_idx);
  }
 
@@ -563,9 +568,6 @@ nasr_draw_file_bar(Application_Links *app, View_ID view_id, Buffer_ID buffer, Fa
  if(tokens.tokens == 0){ return; }
 
  Rect_f32 view_rect = view_get_screen_rect(app, view);
- Face_ID face = byp_small_italic_face;
- Face_Metrics metrics = get_face_metrics(app, face);
- f32 padding = 4.f;
 
  Vec2_f32 tooltip_position =
  {
@@ -578,7 +580,7 @@ nasr_draw_file_bar(Application_Links *app, View_ID view_id, Buffer_ID buffer, Fa
  if(nasr_pos_in_return_statement(app, buffer, &tokens, pos) &&
  nasr_find_enclosing_function_name(app, buffer, &tokens, pos, &enclosing_name))
  {
- nasr_draw_pos_context_signature(app, face, metrics, padding, view_rect, &tooltip_position,
+ nasr_draw_pos_context_signature(app, view_rect, &tooltip_position,
  buffer, enclosing_name, -1);
  }
 
@@ -602,7 +604,7 @@ nasr_draw_file_bar(Application_Links *app, View_ID view_id, Buffer_ID buffer, Fa
  if(name && name->kind == TokenBaseKind_Identifier)
  {
  String_Const_u8 query = push_buffer_range(app, scratch, buffer, Ii64(name));
- nasr_draw_pos_context_call(app, face, metrics, padding, view_rect, &tooltip_position, query, arg_idx);
+ nasr_draw_pos_context_call(app, view_rect, &tooltip_position, query, arg_idx);
  calls_found += 1;
  it = peek;
  }
@@ -644,7 +646,8 @@ nasr_draw_file_bar(Application_Links *app, View_ID view_id, Buffer_ID buffer, Fa
  String_Const_u8 sig = push_buffer_range(app, scratch, target_buffer, target_range);
  sig = string_condense_whitespace(scratch, sig);
 
- Face_Metrics metrics = get_face_metrics(app, byp_small_italic_face);
+ Face_ID face = byp_get_annotation_face(app);
+ Face_Metrics metrics = get_face_metrics(app, face);
  f32 wid = 2.f;
  f32 pad = 2.f;
  Rect_f32 rect = {};
@@ -667,7 +670,7 @@ nasr_draw_file_bar(Application_Links *app, View_ID view_id, Buffer_ID buffer, Fa
  rect.x1 += pad;
  draw_rectangle_outline_fcolor(app, rect, 3.f, wid, fcolor_id(defcolor_ghost_character));
  //draw_rectangle_outline_fcolor(app, underline, 3.f, wid, fcolor_id(defcolor_ghost_character));
- draw_string(app, byp_small_italic_face, sig, rect.p0 + (pad + wid)*V2f32(1,1), fcolor_id(defcolor_ghost_character));
+ draw_string(app, face, sig, rect.p0 + (pad + wid)*V2f32(1,1), fcolor_id(defcolor_ghost_character));
  }
 
  function void
@@ -770,34 +773,79 @@ nasr_draw_file_bar(Application_Links *app, View_ID view_id, Buffer_ID buffer, Fa
  draw_set_clip(app, prev_clip);
  }
 
-// NOTE(nasr): the *compilation* error markers in buffer (none when use_error_highlight is off),
-// so annotations can stay off lines that already show an error message
-function Marker*
-byp_compile_error_markers(Application_Links *app, Arena *arena, Buffer_ID buffer, i32 *out_count){
- *out_count = 0;
- Buffer_ID comp_buffer = get_buffer_by_name(app, string_u8_litexpr("*compilation*"), Access_Always);
- if(!comp_buffer || !def_get_config_b32(vars_save_string_lit("use_error_highlight"))){ return 0; }
+struct Byp_Diagnostic_Line{
+ String_Const_u8 message;
+ i32 count, priority, output_line;
+};
 
- Managed_Scope scopes[2];
- scopes[0] = buffer_get_managed_scope(app, comp_buffer);
- scopes[1] = buffer_get_managed_scope(app, buffer);
- Managed_Scope scope = get_managed_scope_with_multiple_dependencies(app, scopes, 2);
- Managed_Object *markers_object = scope_attachment(app, scope, sticky_jump_marker_handle, Managed_Object);
- if(markers_object == 0){ return 0; }
+struct Byp_Visible_Diagnostics{
+ Byp_Diagnostic_Line *lines;
+ i64 first_line, line_count;
+};
 
- i32 count = managed_object_get_item_count(app, *markers_object);
- Marker *markers = push_array(arena, Marker, count);
- managed_object_load_data(app, *markers_object, 0, count, markers);
- *out_count = count;
- return markers;
+function b32
+byp_severity_prefix(String_Const_u8 message, String_Const_u8 prefix){
+ u8 next = string_get_character(message, prefix.size);
+ return string_match_insensitive(string_prefix(message, prefix.size), prefix) &&
+        (next == 0 || next == ':' || next == '[' || next == ' ');
+}
+
+function i32
+byp_diagnostic_priority(Parsed_Jump jump){
+ String_Const_u8 m = jump.message;
+ if(m.size == 0){ return 0; }
+ if(byp_severity_prefix(m, string_u8_litexpr("error")) ||
+    byp_severity_prefix(m, string_u8_litexpr("fatal error")) ||
+    byp_severity_prefix(m, string_u8_litexpr("syntax error"))){ return 4; }
+ if(byp_severity_prefix(m, string_u8_litexpr("warning"))){ return 3; }
+ return jump.is_sub_jump ? 1 : 2;
+}
+
+function Byp_Visible_Diagnostics
+byp_visible_diagnostics(Application_Links *app, Arena *arena, Buffer_ID buffer, Buffer_ID compilation, Range_i64 visible){
+ Byp_Visible_Diagnostics result = {};
+ Managed_Scope scopes[] = {buffer_get_managed_scope(app, compilation), buffer_get_managed_scope(app, buffer)};
+ Managed_Scope scope = get_managed_scope_with_multiple_dependencies(app, scopes, ArrayCount(scopes));
+ Managed_Object *object = scope_attachment(app, scope, sticky_jump_marker_handle, Managed_Object);
+ if(object == 0 || *object == 0){ return result; }
+
+ Scratch_Block scratch(app, arena);
+ Marker chunk[64];
+ u32 total = managed_object_get_item_count(app, *object);
+ for(u32 offset = 0; offset < total;){
+  u32 n = Min(total - offset, ArrayCount(chunk));
+  if(!managed_object_load_data(app, *object, offset, n, chunk)){ break; }
+  offset += n;
+  for(u32 i = 0; i < n; ++i){
+   Marker marker = chunk[i];
+   if(!range_contains_inclusive(visible, marker.pos)){ continue; }
+   Temp_Memory_Block temp(scratch);
+   Parsed_Jump jump = parse_jump_from_buffer_line(app, scratch, compilation, marker.line, 0);
+   if(!jump.success){ continue; }
+   if(!result.lines){
+    result.first_line = get_line_number_from_pos(app, buffer, visible.min);
+    result.line_count = get_line_number_from_pos(app, buffer, visible.max) - result.first_line + 1;
+    result.lines = push_array_zero(arena, Byp_Diagnostic_Line, result.line_count);
+   }
+   i64 index = get_line_number_from_pos(app, buffer, marker.pos) - result.first_line;
+   Byp_Diagnostic_Line *line = result.lines + index;
+   i32 priority = byp_diagnostic_priority(jump);
+   if(!line->count || priority > line->priority ||
+      (priority == line->priority && marker.line < line->output_line)){
+    line->priority = priority;
+    line->output_line = marker.line;
+    line->message = push_string_copy(arena, jump.message);
+   }
+   ++line->count;
+  }
+ }
+ return result;
 }
 
 function b32
-byp_line_has_compile_error(Application_Links *app, Buffer_ID buffer, Marker *markers, i32 count, i64 line){
- for(i32 i = 0; i < count; i += 1){
-  if(get_line_number_from_pos(app, buffer, markers[i].pos) == line){ return true; }
- }
- return false;
+byp_line_has_compile_error(Byp_Visible_Diagnostics diagnostics, i64 line){
+ i64 index = line - diagnostics.first_line;
+ return index >= 0 && index < diagnostics.line_count && diagnostics.lines[index].count != 0;
 }
 
  function void
@@ -828,7 +876,7 @@ byp_line_has_compile_error(Application_Links *app, Buffer_ID buffer, Marker *mar
  }
 
  function void
- byp_draw_scope_brackets(Application_Links *app, View_ID view, Buffer_ID buffer, Text_Layout_ID text_layout_id, Rect_f32 region, i64 pos){
+ byp_draw_scope_brackets(Application_Links *app, View_ID view, Buffer_ID buffer, Text_Layout_ID text_layout_id, Rect_f32 region, i64 pos, Byp_Visible_Diagnostics diagnostics){
 
  Token_Array token_array = get_token_array_from_buffer(app, buffer);
  if(token_array.tokens == 0){ return; }
@@ -866,10 +914,6 @@ byp_line_has_compile_error(Application_Links *app, Buffer_ID buffer, Marker *mar
  }
  draw_set_clip(app, prev_clip);
 
- i32 count = 0;
- Marker *markers = byp_compile_error_markers(app, scratch, buffer, &count);
-
-
  /// Basically just fleury end brace annotations
  for(i32 i=ranges.count-1; i >= 0; --i){
  Range_i64 range = ranges.ranges[i];
@@ -878,7 +922,7 @@ byp_line_has_compile_error(Application_Links *app, Buffer_ID buffer, Marker *mar
  i64 end_line_num   = get_line_number_from_pos(app, buffer, range.end);
  if(start_line_num == end_line_num || range.end >= visible_range.end){ continue; }
 
- if(byp_line_has_compile_error(app, buffer, markers, count, end_line_num)){ continue; }
+ if(byp_line_has_compile_error(diagnostics, end_line_num)){ continue; }
 
  Token *start_token = 0;
  Token_Iterator_Array it = token_iterator_pos(0, &token_array, range.start-1);
@@ -930,7 +974,7 @@ byp_line_has_compile_error(Application_Links *app, Buffer_ID buffer, Marker *mar
  Vec2_f32 string_pos = V2f32(last_char_rect.x1, last_char_rect.y0);
  string_pos += V2f32(2, 4);
 
- draw_string(app, byp_small_italic_face, start_line_text, string_pos, fcolor_id(defcolor_ghost_character));
+ draw_string(app, byp_get_annotation_face(app), start_line_text, string_pos, fcolor_id(defcolor_ghost_character));
  }
  }
  }
@@ -990,7 +1034,7 @@ byp_line_has_compile_error(Application_Links *app, Buffer_ID buffer, Marker *mar
 // it belongs to, styled like the closing-brace annotations. Lines that already carry a comment
 // (`#endif // FOO`) or a compile error are left alone.
 function void
-nasr_draw_pp_annotations(Application_Links *app, Buffer_ID buffer, Text_Layout_ID text_layout_id, Token_Array *array){
+nasr_draw_pp_annotations(Application_Links *app, Buffer_ID buffer, Text_Layout_ID text_layout_id, Token_Array *array, Byp_Visible_Diagnostics diagnostics){
  if(def_get_config_b32(vars_save_string_lit("nasr_disable_pp_annotations"))){ return; }
  switch(nasr_buffer_language(app, buffer)){
   case NasrLang_C: case NasrLang_Cpp: case NasrLang_CHeader: case NasrLang_Glsl: case NasrLang_Hlsl: break;
@@ -1003,8 +1047,6 @@ nasr_draw_pp_annotations(Application_Links *app, Buffer_ID buffer, Text_Layout_I
 
  Scratch_Block scratch(app);
  Range_i64 visible_range = text_layout_get_visible_range(app, text_layout_id);
- i32 marker_count = 0;
- Marker *markers = byp_compile_error_markers(app, scratch, buffer, &marker_count);
 
  // links are in directive order: binary search for the first one on screen
  i32 lo = 0, hi = links->count;
@@ -1021,7 +1063,7 @@ nasr_draw_pp_annotations(Application_Links *app, Buffer_ID buffer, Text_Layout_I
   if(directive_pos >= visible_range.one_past_last){ break; }
 
   i64 line = get_line_number_from_pos(app, buffer, directive_pos);
-  if(byp_line_has_compile_error(app, buffer, markers, marker_count, line)){ continue; }
+  if(byp_line_has_compile_error(diagnostics, line)){ continue; }
 
   i64 line_end = get_line_end_pos(app, buffer, line);
   b32 has_comment = false;
@@ -1038,54 +1080,76 @@ nasr_draw_pp_annotations(Application_Links *app, Buffer_ID buffer, Text_Layout_I
 
   Rect_f32 last_char_rect = text_layout_character_on_screen(app, text_layout_id, line_end - 1);
   Vec2_f32 string_pos = V2f32(last_char_rect.x1, last_char_rect.y0) + V2f32(2, 4);
-  draw_string(app, byp_small_italic_face, text, string_pos, fcolor_id(defcolor_ghost_character));
+  draw_string(app, byp_get_annotation_face(app), text, string_pos, fcolor_id(defcolor_ghost_character));
  }
 }
 
- function void
- byp_draw_compile_errors(Application_Links *app, Buffer_ID buffer, Text_Layout_ID text_layout_id, Buffer_ID comp_buffer){
+function void
+byp_draw_squiggle_row(Application_Links *app, Rect_f32 first, Rect_f32 last, Rect_f32 clip, ARGB_Color color){
+ if(rect_width(first) <= 0 || rect_width(last) <= 0 || first.y0 != last.y0 ||
+    first.y1 <= clip.y0 || first.y0 >= clip.y1){ return; }
+ local_const f32 wave[] = {0.f, 1.f, 2.f, 1.f};
+ f32 end = Min(last.x1, clip.x1);
+ i64 run = (i64)f32_floor32(Max(0.f, clip.x0 - first.x0)*0.5f);
+ for(f32 x = first.x0 + 2.f*run; x < end; x += 2.f, ++run){
+  f32 y = first.y1 - 3.f - wave[run % ArrayCount(wave)];
+  draw_rectangle(app, Rf32(Max(x, clip.x0), y, Min(x + 2.f, end), y + 1.f), 0.f, color);
+ }
+}
+
+function void
+byp_draw_compile_errors(Application_Links *app, Buffer_ID buffer, Text_Layout_ID layout, Rect_f32 clip,
+                        Face_ID face, f32 row_height, Byp_Visible_Diagnostics diagnostics){
  Scratch_Block scratch(app);
- Range_i64 visible_range = text_layout_get_visible_range(app, text_layout_id);
- ARGB_Color cl_error = fcolor_resolve(fcolor_id(defcolor_highlight_junk));
+ ARGB_Color color = fcolor_resolve(fcolor_id(defcolor_highlight_junk));
+ for(i64 i = 0; i < diagnostics.line_count; ++i){
+  Byp_Diagnostic_Line diagnostic = diagnostics.lines[i];
+  if(!diagnostic.count){ continue; }
+  i64 line = diagnostics.first_line + i;
+  Range_f32 bounds = text_layout_line_on_screen(app, layout, line);
+  if(bounds.max <= bounds.min || bounds.max <= clip.y0 || bounds.min >= clip.y1){ continue; }
 
- i32 count = 0;
- Marker *markers = byp_compile_error_markers(app, scratch, buffer, &count);
-
- for (i32 i = 0; i < count; i += 1){
- i64 line_number = get_line_number_from_pos(app, buffer, markers[i].pos);
- Range_i64 line_range = get_line_pos_range(app, buffer, line_number);
- if (!range_overlap(visible_range, line_range)){ continue; }
-
- i64 comp_line_number = markers[i].line;
- String_Const_u8 comp_line_string = push_buffer_line(app, scratch, comp_buffer, comp_line_number);
- Parsed_Jump jump = parse_jump_location(comp_line_string);
- if (!jump.success){ continue; }
-
- i64 end_pos = get_line_end_pos(app, buffer, line_number)-1;
- Rect_f32 end_rect = text_layout_character_on_screen(app, text_layout_id, end_pos);
-
- // NOTE(nasr): squiggle under the line's text instead of filling the whole line
- {
-  i64 start_pos = get_pos_past_lead_whitespace_from_line_number(app, buffer, line_number);
-  Rect_f32 start_rect = text_layout_character_on_screen(app, text_layout_id, start_pos);
-  f32 x0 = start_rect.x0;
-  f32 x1 = Max(end_rect.x1, x0 + rect_width(start_rect));
-  f32 base_y = start_rect.y1 - 3.f;
-  local_const f32 wave[4] = { 0.f, 1.f, 2.f, 1.f };
-  i32 step = 0;
-  for(f32 x = x0; x < x1; x += 1.f, step += 1){
-   f32 y = base_y - wave[(step/2) % 4];
-   draw_rectangle(app, Rf32(x, y, x + 1.f, y + 1.f), 0.f, cl_error);
+  i64 start = get_pos_past_lead_whitespace_from_line_number(app, buffer, line);
+  i64 end = get_line_end_pos(app, buffer, line);
+  // The CR in CRLF owns the newline layout cell.
+  if(end > get_line_start_pos(app, buffer, line) && buffer_get_char(app, buffer, end - 1) == '\r'){ --end; }
+  start = Min(start, end);
+  i64 last_pos = end;
+  if(start < end){
+   --last_pos;
+   while(last_pos > start && (buffer_get_char(app, buffer, last_pos) & 0xc0) == 0x80){ --last_pos; }
   }
+  Rect_f32 first = text_layout_character_on_screen(app, layout, start);
+  Rect_f32 last = text_layout_character_on_screen(app, layout, last_pos);
+  if(rect_width(first) <= 0 || rect_width(last) <= 0){ continue; }
+  if(first.y0 == last.y0){
+   byp_draw_squiggle_row(app, first, last, clip, color);
+  }else if(row_height > 0){
+   f32 offset = f32_floor32(Max(0.f, clip.y0 - bounds.min)/row_height)*row_height;
+   for(; bounds.min + offset < Min(bounds.max, clip.y1); offset += row_height){
+    f32 mid = offset + 0.5f*row_height;
+    i64 left = buffer_pos_at_relative_xy(app, buffer, rect_width(clip), face, line, V2f32(0.f, mid));
+    i64 right = buffer_pos_at_relative_xy(app, buffer, rect_width(clip), face, line, V2f32(max_f32, mid));
+    left = Max(left, start);
+    right = Min(right, last_pos);
+    if(left <= right){
+     Rect_f32 row_first = text_layout_character_on_screen(app, layout, left);
+     Rect_f32 row_last = text_layout_character_on_screen(app, layout, right);
+     byp_draw_squiggle_row(app, row_first, row_last, clip, color);
+    }
+   }
+  }
+  if(last.x1 + 4.f >= clip.x1 || last.y0 >= clip.y1 || last.y1 <= clip.y0){ continue; }
+  Temp_Memory_Block temp(scratch);
+  String_Const_u8 message = diagnostic.message;
+  if(diagnostic.count > 1){
+   message = push_stringf(scratch, "%.*s%s(+%d more)", string_expand(message), message.size ? " " : "", diagnostic.count - 1);
+  }
+  draw_string(app, byp_get_annotation_face(app), message, V2f32(last.x1 + 4.f, last.y0 + 2.f), color);
  }
- Vec2_f32 p0 = V2f32(end_rect.x1 + 4.f, end_rect.y0 + 2.f);
- String_Const_u8 error_string = string_skip(comp_line_string, jump.colon_position + 2);
+}
 
- draw_string(app, byp_small_italic_face, error_string, p0, cl_error);
- }
- }
-
- // NOTE(nasr): stock 4coder cursor/mark, but with the f4 trail interpolation from vim_draw
+ // Stock cursor and mark with the configured trail.
  function void
  nasr_draw_animated_stock_cursor(Application_Links *app, View_ID view_id, b32 is_active_view,
  Buffer_ID buffer, Text_Layout_ID text_layout_id,
@@ -1100,9 +1164,13 @@ nasr_draw_pp_annotations(Application_Links *app, Buffer_ID buffer, Text_Layout_I
  i64 cursor_pos = view_get_cursor_pos(app, view_id);
  i64 mark_pos   = view_get_mark_pos(app, view_id);
 
+ Rect_f32 target_cursor = text_layout_character_on_screen(app, text_layout_id, cursor_pos);
+ Rect_f32 target_mark   = text_layout_character_on_screen(app, text_layout_id, mark_pos);
+ nasr_apply_cursor_height(app, buffer, &target_cursor, &target_mark);
+
  if(!is_active_view){
- draw_character_wire_frame(app, text_layout_id, mark_pos, roundness, outline_thickness, mark_color);
- draw_character_wire_frame(app, text_layout_id, cursor_pos, roundness, outline_thickness, cursor_color);
+ draw_rectangle_outline_fcolor(app, target_mark, roundness, outline_thickness, mark_color);
+ draw_rectangle_outline_fcolor(app, target_cursor, roundness, outline_thickness, cursor_color);
  return;
  }
 
@@ -1110,35 +1178,34 @@ nasr_draw_pp_annotations(Application_Links *app, Buffer_ID buffer, Text_Layout_I
  Rect_f32 clip = draw_set_clip(app, view_rect);
  Range_i64 visible_range = text_layout_get_visible_range(app, text_layout_id);
 
- Rect_f32 target_cursor = text_layout_character_on_screen(app, text_layout_id, cursor_pos);
- Rect_f32 target_mark   = text_layout_character_on_screen(app, text_layout_id, mark_pos);
-
- if(cursor_pos < visible_range.start || cursor_pos > visible_range.end){
- f32 width = target_cursor.x1 - target_cursor.x0;
- target_cursor.x0 = view_rect.x0;
- target_cursor.x1 = target_cursor.x0 + width;
+ Nasr_Cursor_Trail_Mode trails = nasr_cursor_trail_mode();
+ if(trails & NasrTrail_Directional){
+  nasr_draw_cursor_trail(app, &nasr_cursor_trail, view_id, buffer, text_layout_id, cursor_pos, target_cursor,
+                         frame_info, fcolor_resolve(cursor_color));
+  if(mark_pos != cursor_pos){
+   nasr_draw_cursor_trail(app, &nasr_mark_trail, view_id, buffer, text_layout_id, mark_pos, target_mark,
+                          frame_info, fcolor_resolve(mark_color));
+  }else{ nasr_mark_trail.view = 0; }
  }
- if(mark_pos > visible_range.end){
- target_mark.x0 = 0;
- target_mark.y0 = view_rect.y1;
- target_mark.y1 = view_rect.y1;
- }
- if(mark_pos < visible_range.start || mark_pos > visible_range.end){
- f32 width = target_mark.x1 - target_mark.x0;
- target_mark.x0 = view_rect.x0;
- target_mark.x1 = target_mark.x0 + width;
+ if(trails & NasrTrail_Legacy){
+  nasr_legacy_cursor_trails(app, frame_info, view_rect, visible_range, cursor_pos, mark_pos, &target_cursor, &target_mark);
+  draw_rectangle_fcolor(app, global_last_cursor_rect, roundness, cursor_color);
+ }else{
+  global_last_cursor_rect = global_cursor_rect = target_cursor;
+  global_last_mark_rect = global_mark_rect = target_mark;
  }
 
- Rect_f32 cursor_trail = DoTheCursorInterpolation(app, frame_info, &global_cursor_rect, &global_last_cursor_rect, target_cursor);
- Rect_f32 mark_trail   = DoTheCursorInterpolation(app, frame_info, &global_mark_rect,   &global_last_mark_rect,   target_mark);
-
- // trail + block at the real position
- draw_rectangle_fcolor(app, cursor_trail, roundness, cursor_color);
- draw_character_block(app, text_layout_id, cursor_pos, roundness, cursor_color);
+ if(range_contains_inclusive(visible_range, cursor_pos)){
+ draw_rectangle_fcolor(app, target_cursor, roundness, cursor_color);
+ }
  paint_text_color_pos(app, text_layout_id, cursor_pos, fcolor_id(defcolor_at_cursor));
 
- draw_rectangle_outline_fcolor(app, mark_trail, roundness, outline_thickness, mark_color);
- draw_character_wire_frame(app, text_layout_id, mark_pos, roundness, outline_thickness, mark_color);
+ if(trails & NasrTrail_Legacy){
+  draw_rectangle_outline_fcolor(app, global_last_mark_rect, roundness, outline_thickness, mark_color);
+ }
+ if(range_contains_inclusive(visible_range, mark_pos)){
+ draw_rectangle_outline_fcolor(app, target_mark, roundness, outline_thickness, mark_color);
+ }
 
  draw_set_clip(app, clip);
  }
@@ -1325,12 +1392,15 @@ nasr_draw_pp_annotations(Application_Links *app, Buffer_ID buffer, Text_Layout_I
  byp_draw_comments(app, buffer, text_layout_id, &token_array, rect);
  }
 
+ Scratch_Block diagnostic_scratch(app);
+ Byp_Visible_Diagnostics diagnostics = {};
  b32 use_error_highlight = def_get_config_b32(vars_save_string_lit("use_error_highlight"));
  b32 use_jump_highlight  = def_get_config_b32(vars_save_string_lit("use_jump_highlight"));
  if(use_error_highlight || use_jump_highlight){
  Buffer_ID comp_buffer = get_buffer_by_name(app, string_u8_litexpr("*compilation*"), Access_Always);
  if(use_error_highlight && comp_buffer){
- byp_draw_compile_errors(app, buffer, text_layout_id, comp_buffer);
+ diagnostics = byp_visible_diagnostics(app, diagnostic_scratch, buffer, comp_buffer, visible_range);
+ byp_draw_compile_errors(app, buffer, text_layout_id, rect, face_id, metrics.line_height, diagnostics);
  }
 
  if(use_jump_highlight){
@@ -1347,9 +1417,9 @@ nasr_draw_pp_annotations(Application_Links *app, Buffer_ID buffer, Text_Layout_I
  draw_paren_highlight(app, buffer, text_layout_id, cursor_pos, colors.vals, colors.count);
  }
 
- byp_draw_scope_brackets(app, view_id, buffer, text_layout_id, rect, cursor_pos);
+ byp_draw_scope_brackets(app, view_id, buffer, text_layout_id, rect, cursor_pos, diagnostics);
  if(token_array.tokens != 0){
- nasr_draw_pp_annotations(app, buffer, text_layout_id, &token_array);
+ nasr_draw_pp_annotations(app, buffer, text_layout_id, &token_array, diagnostics);
  }
 
  b64 show_whitespace = false;
@@ -1378,25 +1448,25 @@ nasr_draw_pp_annotations(Application_Links *app, Buffer_ID buffer, Text_Layout_I
  vim_draw_search_highlight(app, view_id, buffer, text_layout_id, cursor_roundness);
 
  switch(fcoder_mode){
- case FCoderMode_Original:
- if(def_get_config_b32(vars_save_string_lit("use_stock_cursor"))){
+ case FCoderMode_Original:{
+ b32 stock_cursor = def_get_config_b32(vars_save_string_lit("use_stock_cursor"));
+ if(stock_cursor){
  nasr_draw_animated_stock_cursor(app, view_id, is_active_view, buffer, text_layout_id, cursor_roundness, mark_thickness, frame_info);
  }else{
  vim_draw_cursor(app, view_id, is_active_view, buffer, text_layout_id, cursor_roundness, mark_thickness, frame_info);
  }
- // NOTE(nasr): selection bar + off-screen mark annotation, visual mode only: in normal mode
- // the mark is just wherever the last selection started
- if(is_active_view && vim_state.mode == VIM_Visual &&
+ // Show region commands' mark indicators whenever the mark itself is shown.
+ if(is_active_view &&
     get_line_number_from_pos(app, buffer, view_get_cursor_pos(app, view_id)) !=
     get_line_number_from_pos(app, buffer, view_get_mark_pos(app, view_id))){
   if(!def_get_config_b32(vars_save_string_lit("nasr_disable_selection_bar"))){
    F4_HighlightCursorMarkRange(app, view_id, text_layout_id, rect);
   }
   if(!def_get_config_b32(vars_save_string_lit("nasr_disable_mark_annotation"))){
-   F4_RenderMarkAnnotation(app, view_id, buffer, text_layout_id, rect, byp_small_italic_face);
+   F4_RenderMarkAnnotation(app, view_id, buffer, text_layout_id, rect);
   }
  }
- break;
+ }break;
  case FCoderMode_NotepadLike:
  draw_notepad_style_cursor_highlight(app, view_id, buffer, text_layout_id, cursor_roundness); break;
  }

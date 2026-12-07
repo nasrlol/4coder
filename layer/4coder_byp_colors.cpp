@@ -75,6 +75,9 @@ byp_is_theme(String_Const_u8 name){
  foreach(i, active_color_table.count){
  Color_Array *nxt_array = &target_color_table.arrays[i];
  Color_Array *cur_array = &active_color_table.arrays[i];
+ // New slots start at their theme value. Dropped slots stop participating immediately.
+ for(i32 j = cur_array->count; j < nxt_array->count; ++j){ cur_array->vals[j] = nxt_array->vals[j]; }
+ cur_array->count = nxt_array->count;
  foreach(j, cur_array->count){
  if(cur_array->vals[j] != nxt_array->vals[j]){
  cur_array->vals[j] = byp_color_step(cur_array->vals[j], nxt_array->vals[j], t, &needs_animate);
@@ -106,7 +109,8 @@ byp_is_theme(String_Const_u8 name){
  lister_add_item(lister, string_u8_litexpr("4coder"), string_u8_litexpr(""),
  (void*)&default_color_table, 0);
  for(Color_Table_Node *node = color_table_list->first; node; node = node->next){
- lister_add_item(lister, node->name, string_u8_litexpr(""), (void*)&node->table, 0);
+ Color_Table *table = resolve_theme(app, node);
+ if (table){ lister_add_item(lister, node->name, string_u8_litexpr(""), table, 0); }
  }
 
  // NOTE(nasr): navigating previews themes live (byp_theme_navigate). Snapshot the current one so

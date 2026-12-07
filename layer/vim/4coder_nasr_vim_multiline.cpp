@@ -390,12 +390,12 @@ nasr_vim_multi_set_register(Application_Links *app, Buffer_ID buffer, Range_i64 
  reg->edit_type = EDIT_LineWise;
 
  if(vim_state.params.request == REQUEST_Yank){
-  if(reg != &vim_registers.yank){ vim_register_copy(&vim_registers.yank, reg); }
+  vim_record_yank(reg);
  }else{
   vim_push_reg_cycle(app);
   vim_register_copy(vim_registers.cycle, reg);
  }
- if(reg == &vim_registers.system){ clipboard_post(0, reg->data.string); }
+ if(reg == &vim_registers.system){ vim_post_system_register(); }
  vim_update_registers(app);
 }
 
@@ -642,6 +642,10 @@ VIM_COMMAND_SIG(nasr_vim_put_lines){
  View_ID view = get_active_view(app, Access_ReadVisible);
  Buffer_ID buffer = view_get_buffer(app, view, Access_ReadVisible);
  Vim_Register *reg = nasr_vim_target_register();
+ if(reg == &vim_registers.system && !vim_refresh_system_register(app)){
+  nasr_vim_multi_finish_command();
+  return;
+ }
 
  Nasr_Vim_Spec spec = {};
  if(!nasr_vim_query_spec(app, &spec, true)){ nasr_vim_multi_finish_command(); return; }

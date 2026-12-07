@@ -45,6 +45,13 @@ struct Render_Group{
     Rect_f32 clip_box;
 };
 
+#if defined(FCODER_BENCHMARK)
+struct Frame_Benchmark_Sample{
+    u64 interval, active, mutex_wait, event_poll, input, tick, render_build, arena_reset;
+    u64 gl_submit, swap, draws, uploads, vertex_bytes;
+};
+#endif
+
 struct Render_Target{
     b8 clip_all;
     i32 width;
@@ -68,6 +75,9 @@ struct Render_Target{
     Rect_f32 current_clip_box;
     void *font_set;
     u32 fallback_texture_id;
+#if defined(FCODER_BENCHMARK)
+    Frame_Benchmark_Sample *benchmark;
+#endif
 };
 
 #endif

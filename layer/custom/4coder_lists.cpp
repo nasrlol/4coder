@@ -125,52 +125,45 @@ generate_all_buffers_list__output_buffer(Application_Links *app, Lister *lister,
   return(result);
   }
 
-  function Custom_Command_Function*
-  get_command_from_user(Application_Links *app, String_Const_u8 query, i32 *command_ids, i32 command_id_count, Command_Lister_Status_Rule *status_rule){
-  if (command_ids == 0){
-  command_id_count = command_one_past_last_id;
+  typedef String_Const_u8 Command_Shortcut_Formatter(Arena*, Command_Lister_Status_Rule*, Custom_Command_Function*, Command_Trigger_List);
+  global Command_Shortcut_Formatter *command_shortcut_formatter;
+
+  function void
+  fill_command_lister(Arena *arena, Lister *lister, i32 *ids, i32 count, Command_Lister_Status_Rule *rule){
+    lister->show_command_docs = true;
+    if (!ids){ count = command_one_past_last_id; }
+    for (i32 i = 0; i < count; ++i){
+      i32 id = ids ? ids[i] : i;
+      if (id < 0 || id >= command_one_past_last_id){ continue; }
+      Command_Metadata *cmd = &fcoder_metacmd_table[id];
+      Command_Trigger_List triggers = {};
+      if (rule->mode == CommandLister_Bindings){
+        triggers = map_get_triggers_recursive(arena, rule->mapping, rule->map_id, cmd->proc);
+      }
+      String_Const_u8 shortcuts = {};
+      if (command_shortcut_formatter){
+        shortcuts = command_shortcut_formatter(arena, rule, cmd->proc, triggers);
+      }
+      else{
+        String8List list = {};
+        for (Command_Trigger *t = triggers.first; t; t = t->next){
+          if (list.first){ string_list_push(arena, &list, str8_lit("  ")); }
+          command_trigger_stringize(arena, &list, t);
+        }
+        shortcuts = string_list_flatten(arena, list);
+      }
+      String8 status = push_stringf(arena, "%S\n%s", shortcuts, cmd->description);
+      lister_add_item(lister, SCu8(cmd->name), status, (void*)cmd->proc, 0);
+    }
   }
 
+  function Custom_Command_Function*
+  get_command_from_user(Application_Links *app, String_Const_u8 query, i32 *command_ids, i32 command_id_count, Command_Lister_Status_Rule *status_rule){
   Scratch_Block scratch(app);
   Lister_Block lister(app, scratch);
   lister_set_query(lister, query);
   lister_set_default_handlers(lister);
-
-  for (i32 i = 0; i < command_id_count; i += 1){
-  i32 j = i;
-  if (command_ids != 0){
-  j = command_ids[i];
-  }
-  j = clamp(0, j, command_one_past_last_id);
-
-  Custom_Command_Function *proc = fcoder_metacmd_table[j].proc;
-  String_Const_u8 status = {};
-  switch (status_rule->mode){
-  case CommandLister_Descriptions:
-  {
-  status = SCu8(fcoder_metacmd_table[j].description);
-  }break;
-  case CommandLister_Bindings:
-  {
-  Command_Trigger_List triggers = map_get_triggers_recursive(scratch, status_rule->mapping, status_rule->map_id, proc);
-
-  List_String_Const_u8 list = {};
-  for (Command_Trigger *node = triggers.first;
-  node != 0;
-  node = node->next){
-  command_trigger_stringize(scratch, &list, node);
-  if (node->next != 0){
-  string_list_push(scratch, &list, string_u8_litexpr(" "));
-  }
-  }
-
-  status = string_list_flatten(scratch, list);
-  }break;
-  }
-
-  lister_add_item(lister, SCu8(fcoder_metacmd_table[j].name), status,
-  (void*)proc, 0);
-  }
+  fill_command_lister(scratch, lister, command_ids, command_id_count, status_rule);
 
   Lister_Result l_result = run_lister(app, lister);
 
@@ -216,8 +209,8 @@ generate_all_buffers_list__output_buffer(Application_Links *app, Lister *lister,
   for (Color_Table_Node *node = color_table_list->first;
   node != 0;
   node = node->next){
-  lister_add_item(lister, node->name, string_u8_litexpr(""),
-  (void*)&node->table, 0);
+  Color_Table *table = resolve_theme(app, node);
+  if (table){ lister_add_item(lister, node->name, string_u8_litexpr(""), table, 0); }
   }
 
   Lister_Result l_result = run_lister(app, lister);
@@ -759,16 +752,7 @@ generate_all_buffers_list__output_buffer(Application_Links *app, Lister *lister,
   {
   View_ID view = get_this_ctx_view(app, Access_Always);
   if (view != 0){
-  Command_Lister_Status_Rule rule = {};
-  Buffer_ID buffer = view_get_buffer(app, view, Access_Visible);
-  Managed_Scope buffer_scope = buffer_get_managed_scope(app, buffer);
-  Command_Map_ID *map_id_ptr = scope_attachment(app, buffer_scope, buffer_map_id, Command_Map_ID);
-  if (map_id_ptr != 0){
-  rule = command_lister_status_bindings(&framework_mapping, *map_id_ptr);
-  }
-  else{
-  rule = command_lister_status_descriptions();
-  }
+  Command_Lister_Status_Rule rule = command_lister_status_bindings(&framework_mapping, default_get_map_id(app, view));
   Custom_Command_Function *func = get_command_from_user(app, "Command:", &rule);
   if (func != 0){
   view_enqueue_command_function(app, view, func);

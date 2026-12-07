@@ -1,35 +1,3 @@
-
-function void
-vim__fill_command_lister(Arena *arena, Lister *lister, i32 *command_ids, i32 command_id_count, Command_Lister_Status_Rule *status_rule){
-  if(command_ids == 0){ command_id_count = command_one_past_last_id; }
-
-  for(i32 i=0; i<command_id_count; i++){
-  i32 j = (command_ids ? command_ids[i] : i);
-  j = clamp(0, j, command_one_past_last_id);
-
-  Custom_Command_Function *proc = fcoder_metacmd_table[j].proc;
-
-  Command_Trigger_List triggers = map_get_triggers_recursive(arena, status_rule->mapping, status_rule->map_id, proc);
-
-  List_String_Const_u8 list = {};
-  if(triggers.first == 0){
-  string_list_push(arena, &list, string_u8_litexpr(""));
-  }
-  for(Command_Trigger *node=triggers.first; node; node=node->next){
-  command_trigger_stringize(arena, &list, node);
-  if(node->next){
-  string_list_push(arena, &list, string_u8_litexpr(" "));
-  }
-  }
-
-  String_Const_u8 key_bind = string_list_flatten(arena, list);
-  String_Const_u8 description = SCu8(fcoder_metacmd_table[j].description);
-  String_Const_u8 status = push_stringf(arena, "%.*s\n%.*s", string_expand(key_bind), string_expand(description));
-
-  lister_add_item(lister, SCu8(fcoder_metacmd_table[j].name), status, (void*)proc, 0);
-  }
-  }
-
   function Custom_Command_Function*
   vim_get_command_from_user(Application_Links *app, i32 *command_ids, i32 command_id_count, Command_Lister_Status_Rule *status_rule){
 
@@ -37,7 +5,7 @@ vim__fill_command_lister(Arena *arena, Lister *lister, i32 *command_ids, i32 com
   Lister_Block lister(app, scratch);
   vim_lister_set_default_handlers(lister);
   lister_set_query(lister, string_u8_litexpr("Command:"));
-  vim__fill_command_lister(scratch, lister, command_ids, command_id_count, status_rule);
+  fill_command_lister(scratch, lister, command_ids, command_id_count, status_rule);
 
   #if VIM_USE_BOTTOM_LISTER
   vim_reset_bottom_text();
@@ -53,16 +21,7 @@ vim__fill_command_lister(Arena *arena, Lister *lister, i32 *command_ids, i32 com
   {
   View_ID view = get_this_ctx_view(app, Access_Always);
   if(view == 0){ return; }
-  Command_Lister_Status_Rule rule = {};
-  Buffer_ID buffer = view_get_buffer(app, view, Access_Visible);
-  Managed_Scope buffer_scope = buffer_get_managed_scope(app, buffer);
-  Command_Map_ID *map_id_ptr = scope_attachment(app, buffer_scope, buffer_map_id, Command_Map_ID);
-  if(map_id_ptr){
-  rule = command_lister_status_bindings(&framework_mapping, *map_id_ptr);
-  }else{
-  rule = command_lister_status_descriptions();
-  }
-
+  Command_Lister_Status_Rule rule = command_lister_status_bindings(&framework_mapping, default_get_map_id(app, view));
   Custom_Command_Function *func = vim_get_command_from_user(app, 0, 0, &rule);
   if(func != 0){
   view_enqueue_command_function(app, view, func);

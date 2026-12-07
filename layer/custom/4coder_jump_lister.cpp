@@ -21,9 +21,13 @@ get_jump_index_from_user(Application_Links *app, Marker_List *list,
   for (i32 i = 0; i < option_count; i += 1){
   Sticky_Jump_Stored stored = {};
   managed_object_load_data(app, stored_jumps, i, 1, &stored);
-  String_Const_u8 line = push_buffer_line(app, scratch, list_buffer,
-  stored.list_line);
-  lister_add_item(lister, line, SCu8(), IntAsPtr(i), 0);
+  String_Const_u8 line = diagnostic_text(scratch, push_buffer_line(app, scratch, list_buffer, stored.list_line));
+  String_Const_u8 detail = {};
+  if(stored.has_previous_heading){
+   detail = line;
+   line = diagnostic_text(scratch, push_buffer_line(app, scratch, list_buffer, stored.list_line - 1));
+  }
+  lister_add_item(lister, line, detail, IntAsPtr(i), 0);
   }
 
   Lister_Result l_result = run_lister(app, lister);

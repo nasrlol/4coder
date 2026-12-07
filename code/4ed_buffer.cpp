@@ -385,6 +385,8 @@ buffer_measure_starts(Arena *scratch, Gap_Buffer *buffer){
     Temp_Memory temp = begin_temp(scratch);
     List_String_Const_u8 list = buffer_get_chunks(scratch, buffer);
     buffer->line_start_count = 0;
+    buffer->line_start_shift_index = 0;
+    buffer->line_start_shift = 0;
     buffer_measure_starts__write(buffer, 0);
     i64 index = 0;
     for (Node_String_Const_u8 *node = list.first;
@@ -404,19 +406,25 @@ buffer_measure_starts(Arena *scratch, Gap_Buffer *buffer){
 }
 
 internal i64
+buffer_line_start_at_index(Gap_Buffer *buffer, i64 index){
+    i64 shift = (index >= buffer->line_start_shift_index ? buffer->line_start_shift : 0);
+    return(buffer->line_starts[index] + shift);
+}
+
+internal i64
 buffer_get_line_index(Gap_Buffer *buffer, i64 pos){
     i64 i = 0;
     if (buffer->line_start_count > 2){
         i64 start = 0;
         i64 one_past_last = buffer->line_start_count - 1;
-        i64 *array = buffer->line_starts;
         pos = clamp_bot(0, pos);
         for (;;){
             i = (start + one_past_last) >> 1;
-            if (array[i] < pos){
+            i64 line_start = buffer_line_start_at_index(buffer, i);
+            if (line_start < pos){
                 start = i;
             }
-            else if (array[i] > pos){
+            else if (line_start > pos){
                 one_past_last = i;
             }
             else{
@@ -480,6 +488,42 @@ fill_line_starts(i64 *lines_starts, String_Const_u8 string, i64 text_base){
 
 function void
 buffer_remeasure_starts(Thread_Context *tctx, Gap_Buffer *buffer, Batch_Edit *batch){
+    if (batch != 0 && batch->next == 0){
+        Edit *edit = &batch->edit;
+        i64 first_line = buffer_get_line_index(buffer, edit->range.first);
+        i64 last_line = (edit->range.first == edit->range.one_past_last
+                         ? first_line
+                         : buffer_get_line_index(buffer, edit->range.one_past_last));
+        if (first_line == last_line &&
+            (edit->text.size == 0 || memchr(edit->text.str, '\n', edit->text.size) == 0)){
+            i64 shift = i64(edit->text.size) - range_size(edit->range);
+            if (shift != 0){
+                i64 old_index = buffer->line_start_shift_index;
+                i64 new_index = first_line + 1;
+                i64 old_shift = buffer->line_start_shift;
+                if (old_shift != 0){
+                    // Adjust the entries that move across the boundary of the shifted suffix.
+                    Range_i64 moved = Ii64(old_index, new_index);
+                    i64 adjustment = (new_index > old_index ? old_shift : -old_shift);
+                    for (i64 i = moved.first; i < moved.one_past_last; i += 1){
+                        buffer->line_starts[i] += adjustment;
+                    }
+                }
+                buffer->line_start_shift_index = new_index;
+                buffer->line_start_shift = old_shift + shift;
+            }
+            return;
+        }
+    }
+
+    // The line-splice path works on absolute offsets.
+    if (buffer->line_start_shift != 0){
+        for (i64 i = buffer->line_start_shift_index; i < buffer->line_start_count; i += 1){
+            buffer->line_starts[i] += buffer->line_start_shift;
+        }
+        buffer->line_start_shift = 0;
+    }
+
     Scratch_Block scratch(tctx);
     
     i64 line_start_count = buffer_line_count(buffer) + 1;
@@ -560,8 +604,8 @@ internal Range_i64
 buffer_get_pos_range_from_line_number(Gap_Buffer *buffer, i64 line_number){
     Range_i64 result = {};
     if (1 <= line_number && line_number < buffer->line_start_count){
-        result.first = buffer->line_starts[line_number - 1];
-        result.one_past_last = buffer->line_starts[line_number];
+        result.first = buffer_line_start_at_index(buffer, line_number - 1);
+        result.one_past_last = buffer_line_start_at_index(buffer, line_number);
     }
     return(result);
 }
@@ -576,7 +620,7 @@ buffer_get_first_pos_from_line_number(Gap_Buffer *buffer, i64 line_number){
         result = buffer_size(buffer);
     }
     else{
-        result = buffer->line_starts[line_number - 1];
+        result = buffer_line_start_at_index(buffer, line_number - 1);
     }
     return(result);
 }
@@ -591,7 +635,7 @@ buffer_get_last_pos_from_line_number(Gap_Buffer *buffer, i64 line_number){
         result = buffer_size(buffer);
     }
     else{
-        result = buffer->line_starts[line_number] - 1;
+        result = buffer_line_start_at_index(buffer, line_number) - 1;
     }
     return(result);
 }
@@ -605,7 +649,7 @@ buffer_cursor_from_pos(Gap_Buffer *buffer, i64 pos){
     Buffer_Cursor result = {};
     result.pos = pos;
     result.line = line_index + 1;
-    result.col = pos - buffer->line_starts[line_index] + 1;
+    result.col = pos - buffer_line_start_at_index(buffer, line_index) + 1;
     return(result);
 }
 
@@ -616,8 +660,8 @@ buffer_cursor_from_line_col(Gap_Buffer *buffer, i64 line, i64 col){
     i64 line_count = buffer_line_count(buffer);
     line_index = clamp(0, line_index, line_count - 1);
     
-    i64 this_start = buffer->line_starts[line_index];
-    i64 max_col = (buffer->line_starts[line_index + 1] - this_start);
+    i64 this_start = buffer_line_start_at_index(buffer, line_index);
+    i64 max_col = buffer_line_start_at_index(buffer, line_index + 1) - this_start;
     if (line_index + 1 == line_count){
         max_col += 1;
     }

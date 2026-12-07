@@ -28,8 +28,52 @@ panel_space_from_screen_space(Vec2_f32 p, Vec2_f32 file_region_p0){
  }
 
  function f32
- lister_get_block_height(f32 line_height){
- return(line_height*2);
+ lister_get_block_height(Lister *lister, f32 line_height){
+ return(line_height*2 + (lister->show_command_docs ? 10.f : 0.f));
+ }
+
+ function Fancy_Block
+ lister_selected_command_layout(Application_Links *app, Arena *arena, Lister *lister, Face_ID face, f32 width){
+   Fancy_Block block = {};
+   Lister_Node *node = lister->highlighted_node;
+   if (!lister->show_command_docs || !node){ return block; }
+
+   Fancy_Line *line = push_fancy_line(arena, &block, face);
+   f32 used = 0.f;
+   f32 space = get_string_advance(app, face, str8_lit(" "));
+   auto append_words = [&](String8 text, FColor color){
+     while (text.size){
+       u64 end = string_find_first(text, ' ');
+       String8 word = string_prefix(text, end);
+       text = string_skip(text, end + 1);
+       if (!word.size){ continue; }
+       f32 advance = get_string_advance(app, face, word);
+       if (used && used + space + advance > width){
+         line = push_fancy_line(arena, &block, face);
+         used = 0.f;
+       }
+       if (used){
+         push_fancy_string(arena, line, color, str8_lit(" "));
+         used += space;
+       }
+       push_fancy_string(arena, line, color, word);
+       used += advance;
+     }
+   };
+   u64 split = string_find_first(node->status, '\n');
+   append_words(node->string, fcolor_id(defcolor_text_default));
+   append_words(string_prefix(node->status, split), fcolor_id(defcolor_pop2));
+   line = push_fancy_line(arena, &block, face);
+   used = 0.f;
+   append_words(string_skip(node->status, split + 1), fcolor_id(defcolor_text_default));
+   return block;
+ }
+
+ function i32
+ lister_row_at_y(f32 y, f32 height, i32 selected, f32 extra){
+   f32 selected_y = selected*height;
+   y -= clamp(0.f, y - selected_y, extra);
+   return (i32)(y/height);
  }
 
  function Rect_f32_Pair
@@ -191,7 +235,7 @@ panel_space_from_screen_space(Vec2_f32 p, Vec2_f32 file_region_p0){
  Face_ID face_id = get_face_id(app, 0);
  Face_Metrics metrics = get_face_metrics(app, face_id);
  f32 line_height = metrics.line_height;
- f32 block_height = lister_get_block_height(line_height);
+ f32 block_height = lister_get_block_height(lister, line_height);
  f32 text_field_height = lister_get_text_field_height(line_height);
 
  // NOTE(allen): file bar
@@ -252,6 +296,8 @@ panel_space_from_screen_space(Vec2_f32 p, Vec2_f32 file_region_p0){
  list_rect.x0 += 6.f;
  list_rect.x1 -= 6.f;
  Range_f32 x = rect_range_x(list_rect);
+ Fancy_Block selected = lister_selected_command_layout(app, scratch, lister, face_id, rect_width(list_rect) - 22.f);
+ f32 extra = Max(0, selected.line_count - 2)*line_height;
  draw_set_clip(app, list_rect);
 
  // NOTE(allen): auto scroll to the item if the flag is set.
@@ -259,7 +305,7 @@ panel_space_from_screen_space(Vec2_f32 p, Vec2_f32 file_region_p0){
 
  if (lister->set_vertical_focus_to_item){
  lister->set_vertical_focus_to_item = false;
- Range_f32 item_y = If32_size(lister->item_index*block_height, block_height);
+ Range_f32 item_y = If32_size(lister->item_index*block_height, block_height + extra);
  f32 view_h = rect_height(list_rect);
  Range_f32 view_y = If32_size(scroll_y, view_h);
  if (view_y.min > item_y.min || item_y.max > view_y.max){
@@ -279,7 +325,7 @@ panel_space_from_screen_space(Vec2_f32 p, Vec2_f32 file_region_p0){
 
  // NOTE(allen): clamp scroll target and position; smooth scroll rule
  i32 count = lister->filtered.count;
- Range_f32 scroll_range = If32(0.f, clamp_bot(0.f, count*block_height - block_height));
+ Range_f32 scroll_range = If32(0.f, clamp_bot(0.f, count*block_height + extra - block_height));
  lister->scroll.target.y = clamp_range(scroll_range, lister->scroll.target.y);
  lister->scroll.target.x = 0.f;
 
@@ -296,14 +342,14 @@ panel_space_from_screen_space(Vec2_f32 p, Vec2_f32 file_region_p0){
  scroll_y = lister->scroll.position.y;
  f32 y_pos = list_rect.y0 - scroll_y;
 
- i32 first_index = (i32)(scroll_y/block_height);
- y_pos += first_index*block_height;
+ i32 first_index = lister_row_at_y(scroll_y, block_height, lister->item_index, extra);
+ y_pos += first_index*block_height + (first_index > lister->item_index ? extra : 0.f);
 
  for (i32 i = first_index; i < count; i += 1){
  Lister_Node *node = lister->filtered.node_ptrs[i];
 
  if (y_pos >= region.y1){ break; }
- Range_f32 y = If32(y_pos, y_pos + block_height);
+ Range_f32 y = If32_size(y_pos, block_height + (i == lister->item_index ? extra : 0.f));
  y_pos = y.max;
 
  // NOTE(nasr): 3px gap between items
@@ -332,13 +378,32 @@ panel_space_from_screen_space(Vec2_f32 p, Vec2_f32 file_region_p0){
  draw_rectangle_fcolor(app, item_rect, roundness, get_item_margin_color(highlight));
  draw_rectangle_fcolor(app, item_inner, roundness, get_item_margin_color(highlight, 1));
 
+ if (selected.first && node == lister->highlighted_node){
+   Vec2_f32 p = item_inner.p0 + V2f32(8.f, (rect_height(item_inner) - selected.line_count*line_height)*0.5f);
+   for (Fancy_Line *line = selected.first; line; line = line->next){
+     draw_fancy_line(app, face_id, fcolor_zero(), line, p);
+     p.y += line_height;
+   }
+   continue;
+ }
  Fancy_Line line = {};
  push_fancy_string(scratch, &line, fcolor_id(defcolor_text_default), node->string);
  push_fancy_stringf(scratch, &line, " ");
- push_fancy_string(scratch, &line, fcolor_id(defcolor_pop2), node->status);
+ String8 status = node->status;
+ String8 description = {};
+ if (lister->show_command_docs){
+   u64 split = string_find_first(status, '\n');
+   description = string_skip(status, split + 1);
+   status = string_prefix(status, split);
+ }
+ push_fancy_string(scratch, &line, fcolor_id(defcolor_pop2), status);
 
- Vec2_f32 p = item_inner.p0 + V2f32(8.f, (rect_height(item_inner) - line_height)*0.5f);
+ f32 text_height = lister->show_command_docs ? 2*line_height : line_height;
+ Vec2_f32 p = item_inner.p0 + V2f32(8.f, (rect_height(item_inner) - text_height)*0.5f);
  draw_fancy_line(app, face_id, fcolor_zero(), &line, p);
+ if (description.size){
+   draw_string(app, face_id, description, p + V2f32(0.f, line_height), fcolor_id(defcolor_text_default));
+ }
  }
 
  draw_set_clip(app, prev_clip);
@@ -484,24 +549,29 @@ panel_space_from_screen_space(Vec2_f32 p, Vec2_f32 file_region_p0){
  Face_ID face_id = get_face_id(app, 0);
  Face_Metrics metrics = get_face_metrics(app, face_id);
  f32 line_height = metrics.line_height;
- f32 block_height = lister_get_block_height(line_height);
+ f32 block_height = lister_get_block_height(lister, line_height);
  f32 text_field_height = lister_get_text_field_height(line_height);
 
  b64 showing_file_bar = false;
  b32 hide_file_bar_in_ui = def_get_config_b32(vars_save_string_lit("hide_file_bar_in_ui"));
  if (view_get_setting(app, view, ViewSetting_ShowFileBar, &showing_file_bar) &&
- showing_file_bar && hide_file_bar_in_ui){
+ showing_file_bar && !hide_file_bar_in_ui){
  Rect_f32_Pair pair = layout_file_bar_on_top(region, line_height);
  region = pair.max;
  }
 
  Rect_f32_Pair pair = lister_get_top_level_layout(region, text_field_height);
  Rect_f32 list_rect = pair.max;
+ list_rect.x0 += 6.f;
+ list_rect.x1 -= 6.f;
 
  void *result = 0;
  if (rect_contains_point(list_rect, m_p)){
  f32 y = m_p.y - list_rect.y0 + lister->scroll.position.y;
- i32 index = (i32)(y/block_height);
+ Scratch_Block scratch(app);
+ Fancy_Block selected = lister_selected_command_layout(app, scratch, lister, face_id, rect_width(list_rect) - 22.f);
+ f32 extra = Max(0, selected.line_count - 2)*line_height;
+ i32 index = lister_row_at_y(y, block_height, lister->item_index, extra);
  if (0 <= index && index < lister->filtered.count){
  Lister_Node *node = lister->filtered.node_ptrs[index];
  result = node->user_data;

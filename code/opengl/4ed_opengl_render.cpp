@@ -118,27 +118,33 @@ char *gl__fragment = R"foo(
         return(length(max(d, vec2(0.0, 0.0))) + min(max(d.x, d.y), 0.0));
         }
 
+        float rectangle_coverage(){
+            float sd = rectangle_sd(xy - uvw.xy, adjusted_half_dim) - uvw.z;
+            sd = abs(sd + half_thickness) - half_thickness;
+            return 1.0 - smoothstep(-1.0, 0.0, sd);
+        }
+
+        float glyph_coverage(){
+            // Compensate for light-on-dark text thinning under non-gamma-correct blending.
+            const float text_gamma = 1.5;
+            return pow(texture(sampler, uvw).r, 1.0/text_gamma);
+        }
+
         void main(void)
         {
-        float has_thickness = (step(0.49, half_thickness));
-        float does_not_have_thickness = 1.0 - has_thickness;
-
-        // Text weight boost: raise glyph coverage to 1/gamma to compensate for
-        // non-gamma-correct blending making light-on-dark text look thin.
-        // 1.0 = original; ~1.3-1.8 = progressively bolder.
-        const float text_gamma = 1.5;
-        float sample_value = pow(texture(sampler, uvw).r, 1.0/text_gamma);
-        sample_value *= does_not_have_thickness;
-
-        vec2 center = uvw.xy;
-        float roundness = uvw.z;
-        float sd = rectangle_sd(xy - center, adjusted_half_dim);
-        sd = sd - roundness;
-        sd = abs(sd + half_thickness) - half_thickness;
-        float shape_value = 1.0 - smoothstep(-1.0, 0.0, sd);
-        shape_value *= has_thickness;
-
-        out_color = vec4(fragment_color.xyz, fragment_color.a*(sample_value + shape_value));
+        #if BRANCH_COVERAGE
+        float coverage;
+        if (half_thickness >= 0.49){
+            coverage = rectangle_coverage();
+        }
+        else{
+            coverage = glyph_coverage();
+        }
+        #else
+        float shape = step(0.49, half_thickness);
+        float coverage = glyph_coverage()*(1.0 - shape) + rectangle_coverage()*shape;
+        #endif
+        out_color = vec4(fragment_color.xyz, fragment_color.a*coverage);
         }
         )foo";
 
@@ -164,7 +170,7 @@ struct GL_Program{
 };
 
 internal GL_Program
-gl__make_program(char *header, char *vertex, char *fragment){
+gl__make_program(char *header, char *vertex, char *fragment, b32 branch_coverage){
     if (header == 0){
         header = "";
     }
@@ -175,7 +181,8 @@ gl__make_program(char *header, char *vertex, char *fragment){
     glCompileShader(vertex_shader);
     
     GLuint fragment_shader = glCreateShader(GL_FRAGMENT_SHADER);
-    GLchar *fragment_source_array[] = { header, fragment };
+    const GLchar *fragment_options = branch_coverage ? "#define BRANCH_COVERAGE 1\n" : "#define BRANCH_COVERAGE 0\n";
+    const GLchar *fragment_source_array[] = { header, fragment_options, fragment };
     glShaderSource(fragment_shader, ArrayCount(fragment_source_array), fragment_source_array, 0);
     glCompileShader(fragment_shader);
     
@@ -219,7 +226,7 @@ gl__make_program(char *header, char *vertex, char *fragment){
 #define GLOffset(S,m) ((void*)(OffsetOfMember(S,m)))
 
 internal void
-gl_render(Render_Target *t){
+gl_render(Render_Target *t, b32 branch_coverage = true){
     Font_Set *font_set = (Font_Set*)t->font_set;
     
     local_persist b32 first_opengl_call = true;
@@ -263,8 +270,23 @@ gl_render(Render_Target *t){
         
         ////////////////////////////////
         
-        gpu_program = gl__make_program(gl__header, gl__vertex, gl__fragment);
+        gpu_program = gl__make_program(gl__header, gl__vertex, gl__fragment, branch_coverage);
         glUseProgram(gpu_program.program);
+        glUniform1i(gpu_program.sampler, 0);
+
+        // Every group streams the same vertex format into this VAO's buffer.
+        glEnableVertexAttribArray(gpu_program.vertex_p);
+        glEnableVertexAttribArray(gpu_program.vertex_t);
+        glEnableVertexAttribArray(gpu_program.vertex_c);
+        glEnableVertexAttribArray(gpu_program.vertex_ht);
+        glVertexAttribPointer(gpu_program.vertex_p, 2, GL_FLOAT, true, sizeof(Render_Vertex),
+                              GLOffset(Render_Vertex, xy));
+        glVertexAttribPointer(gpu_program.vertex_t, 3, GL_FLOAT, true, sizeof(Render_Vertex),
+                              GLOffset(Render_Vertex, uvw));
+        glVertexAttribIPointer(gpu_program.vertex_c, 1, GL_UNSIGNED_INT, sizeof(Render_Vertex),
+                               GLOffset(Render_Vertex, color));
+        glVertexAttribPointer(gpu_program.vertex_ht, 1, GL_FLOAT, true, sizeof(Render_Vertex),
+                              GLOffset(Render_Vertex, half_thickness));
         
         ////////////////////////////////
         
@@ -277,7 +299,11 @@ gl_render(Render_Target *t){
     
     i32 width = t->width;
     i32 height = t->height;
-    
+
+    glUniform2f(gpu_program.view_t, width/2.f, height/2.f);
+    f32 view_m[4] = {2.f/width, 0.f, 0.f, -2.f/height};
+    glUniformMatrix2fv(gpu_program.view_m, 1, GL_FALSE, view_m);
+
     glViewport(0, 0, width, height);
     glScissor(0, 0, width, height);
     glClearColor(1.f, 0.f, 1.f, 1.f);
@@ -319,42 +345,25 @@ gl_render(Render_Target *t){
             }
             
             glBufferData(GL_ARRAY_BUFFER, vertex_count*sizeof(Render_Vertex), 0, GL_STREAM_DRAW);
+#if defined(FCODER_BENCHMARK)
+            if (t->benchmark){
+                t->benchmark->draws += 1;
+                t->benchmark->vertex_bytes += vertex_count*sizeof(Render_Vertex);
+            }
+#endif
             i32 cursor = 0;
             for (Render_Vertex_Array_Node *node = group->vertex_list.first;
                  node != 0;
                  node = node->next){
                 i32 size = node->vertex_count*sizeof(*node->vertices);
                 glBufferSubData(GL_ARRAY_BUFFER, cursor, size, node->vertices);
+#if defined(FCODER_BENCHMARK)
+                if (t->benchmark){ t->benchmark->uploads += 1; }
+#endif
                 cursor += size;
             }
             
-            glEnableVertexAttribArray(gpu_program.vertex_p);
-            glEnableVertexAttribArray(gpu_program.vertex_t);
-            glEnableVertexAttribArray(gpu_program.vertex_c);
-            glEnableVertexAttribArray(gpu_program.vertex_ht);
-            
-            glVertexAttribPointer(gpu_program.vertex_p, 2, GL_FLOAT, true, sizeof(Render_Vertex),
-                                  GLOffset(Render_Vertex, xy));
-            glVertexAttribPointer(gpu_program.vertex_t, 3, GL_FLOAT, true, sizeof(Render_Vertex),
-                                  GLOffset(Render_Vertex, uvw));
-            glVertexAttribIPointer(gpu_program.vertex_c, 1, GL_UNSIGNED_INT, sizeof(Render_Vertex),
-                                   GLOffset(Render_Vertex, color));
-            glVertexAttribPointer(gpu_program.vertex_ht, 1, GL_FLOAT, true, sizeof(Render_Vertex),
-                                  GLOffset(Render_Vertex, half_thickness));
-            
-            glUniform2f(gpu_program.view_t, width/2.f, height/2.f);
-            f32 m[4] = {
-                2.f/width, 0.f,
-                0.f, -2.f/height,
-            };
-            glUniformMatrix2fv(gpu_program.view_m, 1, GL_FALSE, m);
-            glUniform1i(gpu_program.sampler, 0);
-            
             glDrawArrays(GL_TRIANGLES, 0, vertex_count);
-            glDisableVertexAttribArray(gpu_program.vertex_p);
-            glDisableVertexAttribArray(gpu_program.vertex_t);
-            glDisableVertexAttribArray(gpu_program.vertex_c);
-            glDisableVertexAttribArray(gpu_program.vertex_ht);
         }
     }
     

@@ -34,11 +34,14 @@ codepoint_index_map_read(Codepoint_Index_Map *map, u32 codepoint, u16 *index_out
  if (character_is_whitespace(codepoint)){
  codepoint = ' ';
  }
+ // NOTE(nasr): unmapped codepoints are drawn with glyph 0 (.notdef, see draw_font_glyph), so they
+ // must advance like it too; returning 0 stacked every missing glyph (CJK, emoji) on one cell
  u16 index = 0;
- if (codepoint_index_map_read(&map->codepoint_to_index, codepoint, &index)){
+ if (!codepoint_index_map_read(&map->codepoint_to_index, codepoint, &index)){
+ index = 0;
+ }
  if (index < map->index_count){
  result = map->advance[index];
- }
  }
  }
  return(result);

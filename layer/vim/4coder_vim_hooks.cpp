@@ -154,13 +154,6 @@ CUSTOM_DOC("Input consumption loop for vim behavior")
   if(marks){ block_zero(marks, 26*sizeof(i64)); }
   }
 
-  BUFFER_HOOK_SIG(vim_begin_buffer){
-  //default_begin_buffer(app, buffer_id);
-  fold_begin_buffer_hook(app, buffer_id);
-  vim_begin_buffer_inner(app, buffer_id);
-  return 0;
-  }
-
   #define exp_interp(cur, nxt, dt, rate) (cur += (((nxt) - (cur))*(1.f - powf(rate, dt))))
 
   function void

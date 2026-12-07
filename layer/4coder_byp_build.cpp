@@ -86,7 +86,7 @@ byp_build_view_spin(Application_Links *app){
   vim_toggle_show_buffer_peek(app);
   vim_buffer_peek_index = 0;
   buffer_id = vim_buffer_peek_list[0].buffer_id;
-  vim_buffer_peek_list[0] = {buffer_id, 1.f, 1.f};
+  vim_buffer_peek_list[0] = {buffer_id};
   }
   //view_set_buffer(app, view, buffer_identifier_to_id(app, buffer_id), 0);
   }
@@ -193,7 +193,7 @@ byp_build_view_spin(Application_Links *app){
   vim_show_buffer_peek = false;
   vim_toggle_show_buffer_peek(app);
   vim_buffer_peek_index = 0;
-  vim_buffer_peek_list[0] = {standard_build_build_buffer_identifier, 1.f, 1.f};
+  vim_buffer_peek_list[0] = {standard_build_build_buffer_identifier};
  }
 }
 

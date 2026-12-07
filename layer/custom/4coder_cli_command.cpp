@@ -1,53 +1,68 @@
-/*
-4coder_system_command.cpp - Commands for executing arbitrary system command line instructions.
-*/
+struct Cli_Command{
+    String8 output_buffer;
+    String8 command;
+    String8 directory;
+};
 
-// TOP
+global Cli_Command previous_cli;
 
-CUSTOM_COMMAND_SIG(execute_previous_cli)
-CUSTOM_DOC("If the command execute_any_cli has already been used, this will execute a CLI reusing the most recent buffer name and command.")
-{
- String_Const_u8 out_buffer = SCu8(out_buffer_space);
- String_Const_u8 cmd = SCu8(command_space);
- String_Const_u8 hot_directory = SCu8(hot_directory_space);
-
- if (out_buffer.size > 0 && cmd.size > 0 && hot_directory.size > 0){
- View_ID view = get_active_view(app, Access_Always);
- Buffer_Identifier id = buffer_identifier(out_buffer);
- exec_system_command(app, view, id, hot_directory, cmd, CLI_OverlapWithConflict|CLI_CursorAtEnd|CLI_SendEndSignal);
- lock_jump_buffer(app, out_buffer);
- }
- }
-
- CUSTOM_COMMAND_SIG(execute_any_cli)
- CUSTOM_DOC("Queries for an output buffer name and system command, runs the system command as a CLI and prints the output to the specified buffer."){
- Scratch_Block scratch(app);
- Query_Bar_Group group(app);
-
- Query_Bar bar_out = {};
- bar_out.prompt = string_u8_litexpr("Output Buffer: ");
- bar_out.string = SCu8(out_buffer_space, (u64)0);
- bar_out.string_capacity = sizeof(out_buffer_space);
- if (!query_user_string(app, &bar_out)) return;
- bar_out.string.size = clamp_top(bar_out.string.size, sizeof(out_buffer_space) - 1);
- out_buffer_space[bar_out.string.size] = 0;
-
- Query_Bar bar_cmd = {};
- bar_cmd.prompt = string_u8_litexpr("Command: ");
- bar_cmd.string = SCu8(command_space, (u64)0);
- bar_cmd.string_capacity = sizeof(command_space);
- if (!query_user_string(app, &bar_cmd)) return;
- bar_cmd.string.size = clamp_top(bar_cmd.string.size, sizeof(command_space) - 1);
- command_space[bar_cmd.string.size] = 0;
-
- String_Const_u8 hot = push_hot_directory(app, scratch);
- {
- u64 size = clamp_top(hot.size, sizeof(hot_directory_space));
- block_copy(hot_directory_space, hot.str, size);
- hot_directory_space[hot.size] = 0;
- }
-
- execute_previous_cli(app);
+function b32
+run_cli_command(Application_Links *app, Cli_Command cli){
+    View_ID view = get_active_view(app, Access_Always);
+    if (!exec_system_command(app, view, buffer_identifier(cli.output_buffer), cli.directory, cli.command,
+                             CLI_OverlapWithConflict|CLI_CursorAtEnd|CLI_SendEndSignal)){
+        return false;
+    }
+    lock_jump_buffer(app, cli.output_buffer);
+    return true;
 }
 
-// BOTTOM
+CUSTOM_COMMAND_SIG(execute_previous_cli)
+CUSTOM_DOC("Repeat the last shell command in its original directory and output buffer."){
+    if (previous_cli.command.size){ run_cli_command(app, previous_cli); }
+}
+
+function void
+query_cli_command(Application_Links *app, b32 choose_output_buffer){
+    Scratch_Block scratch(app);
+    Query_Bar_Group group(app);
+    Cli_Command cli = {};
+    cli.output_buffer = str8_lit("*compilation*");
+
+    u8 output_space[1024];
+    Query_Bar output = {};
+    if (choose_output_buffer){
+        output.prompt = str8_lit("Output Buffer: ");
+        output.string = SCu8(output_space, (u64)0);
+        output.string_capacity = sizeof(output_space);
+        if (!query_user_string(app, &output) || !output.string.size){ return; }
+        cli.output_buffer = output.string;
+    }
+
+    u8 command_space[1024];
+    Query_Bar command = {};
+    command.prompt = str8_lit("Command: ");
+    command.string = SCu8(command_space, (u64)0);
+    command.string_capacity = sizeof(command_space);
+    if (!query_user_string(app, &command) || !command.string.size){ return; }
+    cli.command = command.string;
+    cli.directory = push_hot_directory(app, scratch);
+    if (!cli.directory.size || !run_cli_command(app, cli)){ return; }
+
+    local_persist Arena history = {};
+    if (!history.base_allocator){ history = make_arena_system(); }
+    linalloc_clear(&history);
+    previous_cli.output_buffer = push_string_copy(&history, cli.output_buffer);
+    previous_cli.command = push_string_copy(&history, cli.command);
+    previous_cli.directory = push_string_copy(&history, cli.directory);
+}
+
+CUSTOM_COMMAND_SIG(execute_any_cli)
+CUSTOM_DOC("Run a shell command in the current directory and send its output to *compilation*."){
+    query_cli_command(app, false);
+}
+
+CUSTOM_COMMAND_SIG(execute_cli_with_output_buffer)
+CUSTOM_DOC("Choose an output buffer, then run a shell command in the current directory."){
+    query_cli_command(app, true);
+}

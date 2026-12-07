@@ -24,6 +24,7 @@ CUSTOM_ID(attachment, buffer_lex_task);
 CUSTOM_ID(attachment, buffer_wrap_lines);
 
 CUSTOM_ID(attachment, sticky_jump_marker_handle);
+CUSTOM_ID(attachment, jump_command_directory);
 CUSTOM_ID(attachment, attachment_tokens);
 
 ////////////////////////////////
@@ -60,10 +61,6 @@ global char *default_extensions[] = {
 
 
  global View_ID build_footer_panel_view_id = 0;
-
- global u8 out_buffer_space[1024];
- global u8 command_space[1024];
- global char hot_directory_space[1024];
 
  global b32 suppressing_mouse = false;
 

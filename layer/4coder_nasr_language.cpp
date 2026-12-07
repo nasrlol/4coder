@@ -84,3 +84,53 @@ nasr_buffer_language(Application_Links *app, Buffer_ID buffer){
  }
  return(result);
 }
+
+//~ NOTE(nasr): lexer / indexer dispatch, used by the default hooks (async full lex, incremental
+// relex, code index tick). Odin and Rust have hand-written lexers, everything else gets the
+// generated C++ lexer.
+
+function Nasr_Language
+nasr_buffer_lexer(Application_Links *app, Buffer_ID buffer){
+ Nasr_Language lang = nasr_buffer_language(app, buffer);
+ if (lang == NasrLang_Odin || lang == NasrLang_Rust){ return(lang); }
+ return(NasrLang_Cpp);
+}
+
+function void
+nasr_lex_init(Nasr_Lex_State *state, Nasr_Language lexer, String_Const_u8 text){
+ block_zero_struct(state);
+ state->lexer = lexer;
+ switch (lexer){
+  case NasrLang_Odin: nasr_lex_odin_init(&state->odin, text, true); break;
+  case NasrLang_Rust: nasr_lex_rust_init(&state->rust, text, true); break;
+  default:            lex_full_input_cpp_init(&state->cpp, text); break;
+ }
+}
+
+function b32
+nasr_lex_breaks(Arena *arena, Token_List *list, Nasr_Lex_State *state, u64 max){
+ switch (state->lexer){
+  case NasrLang_Odin: return(nasr_lex_odin_breaks(arena, list, &state->odin, max));
+  case NasrLang_Rust: return(nasr_lex_rust_breaks(arena, list, &state->rust, max));
+  default:            return(lex_full_input_cpp_breaks(arena, list, &state->cpp, max));
+ }
+}
+
+// NOTE(nasr): at_buffer_start: the text begins at offset 0 of the buffer (BOM / shebang handling)
+function Token_List
+nasr_lex_text(Arena *arena, Nasr_Language lexer, String_Const_u8 text, b32 at_buffer_start){
+ switch (lexer){
+  case NasrLang_Odin: return(nasr_lex_odin(arena, text, at_buffer_start));
+  case NasrLang_Rust: return(nasr_lex_rust(arena, text, at_buffer_start));
+  default:            return(lex_full_input_cpp(arena, text));
+ }
+}
+
+// NOTE(nasr): after generic_parse_full_input_breaks; the C++ parse already ran for NasrLang_Cpp
+function void
+nasr_index_language(Code_Index_File *index, Generic_Parse_State *state, Nasr_Language lexer){
+ switch (lexer){
+  case NasrLang_Odin: nasr_odin_index(index, state); break;
+  case NasrLang_Rust: nasr_rust_index(index, state); break;
+ }
+}
