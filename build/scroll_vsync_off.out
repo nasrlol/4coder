@@ -1,3 +1,0 @@
-ERROR: ld.so: object './swapshim.so' from LD_PRELOAD cannot be preloaded (cannot open shared object file): ignored.
-ATTENTION: default value of option vblank_mode overridden by environment.
-open: No such file or directory
