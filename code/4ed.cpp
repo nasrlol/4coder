@@ -727,6 +727,11 @@ App_Step_Sig(app_step){
     if (models->animated_last_frame){
         animation_dt = literal_dt;
     }
+    else if (!input->first_step){
+        // NOTE(nasr): an animation starting from idle shows its first frame one refresh
+        // from now; a zero dt here would waste that frame and make every start lurch.
+        animation_dt = input->dt;
+    }
     
     // NOTE(allen): on the first frame there should be no scrolling
     if (input->first_step){

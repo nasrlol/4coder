@@ -205,12 +205,16 @@ byp_view_layout(Application_Links *app, View_ID view, Buffer_ID buffer, Face_ID 
  }
  layout.content_clip = region;
  if(region.x0 > screen.x0){
-  Rect_f32_Pair pair = rect_split_left_right(region, 2.f);
+  Variable_Handle setting = def_get_config_var(vars_save_string_lit("pane_left_border_px"));
+  f32 width = vars_is_nil(setting) ? 2.f : (f32)vars_u64_from_var(app, setting);
+  Rect_f32_Pair pair = rect_split_left_right(region, width);
   layout.left_border = pair.min;
   region = pair.max;
  }
  if(region.x1 < screen.x1){
-  Rect_f32_Pair pair = rect_split_left_right_neg(region, 2.f);
+  Variable_Handle setting = def_get_config_var(vars_save_string_lit("pane_right_border_px"));
+  f32 width = vars_is_nil(setting) ? 2.f : (f32)vars_u64_from_var(app, setting);
+  Rect_f32_Pair pair = rect_split_left_right_neg(region, width);
   layout.right_border = pair.max;
   region = pair.min;
  }

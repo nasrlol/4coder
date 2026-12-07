@@ -2917,6 +2917,11 @@ text_layout_create(Application_Links *app, Buffer_ID buffer_id, Rect_f32 rect, B
         
         Layout_Function *layout_func = file_get_layout_func(file);
         
+        // NOTE(nasr): glyphs are drawn at whole pixels; snapping the scroll offset here keeps
+        // cursor, highlight and annotation rects moving in lockstep with the text mid-scroll.
+        buffer_point.pixel_shift.x = f32_round32(buffer_point.pixel_shift.x);
+        buffer_point.pixel_shift.y = f32_round32(buffer_point.pixel_shift.y);
+        
         Vec2_f32 dim = rect_dim(rect);
         
         i64 line_count = buffer_line_count(buffer);

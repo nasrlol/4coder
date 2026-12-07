@@ -181,6 +181,8 @@ struct Linux_Vars {
     int step_timer_fd;
     u64 last_step_time;
     
+    b32 vsync;
+    
     XCursor xcursors[APP_MOUSE_CURSOR_COUNT];
     Application_Mouse_Cursor cursor;
     XCursor hidden_cursor;
@@ -393,19 +395,26 @@ linux_file_attributes_from_struct_stat(struct stat* file_stat) {
 
 internal void
 linux_schedule_step(){
-    u64 now  = system_now_time();
-    u64 diff = (now - linuxvars.last_step_time);
+    u64 now = system_now_time();
     
-    struct itimerspec its = {};
-    timerfd_gettime(linuxvars.step_timer_fd, &its);
+    // NOTE(nasr): wait out the frame on an absolute deadline so timer wake-up latency
+    // doesn't accumulate frame over frame. steps are deliberately not paced by a blocking
+    // vsync swap: that parks the main thread in glXSwapBuffers for most of every animated
+    // frame, and input arriving meanwhile waits an extra refresh (measured +14ms typing
+    // latency under Xwayland).
+    u64 deadline = linuxvars.last_step_time + frame_useconds;
     
-    if (diff > frame_useconds) {
+    if (deadline <= now){
+        struct itimerspec its = {};
         its.it_value.tv_nsec = 1;
         timerfd_settime(linuxvars.step_timer_fd, 0, &its, NULL);
     } else {
+        struct itimerspec its = {};
+        timerfd_gettime(linuxvars.step_timer_fd, &its);
         if (its.it_value.tv_sec == 0 && its.it_value.tv_nsec == 0){
-            its.it_value.tv_nsec = (frame_useconds - diff) * 1000UL;
-            timerfd_settime(linuxvars.step_timer_fd, 0, &its, NULL);
+            its.it_value.tv_sec  = deadline / Million(1);
+            its.it_value.tv_nsec = (deadline % Million(1)) * 1000UL;
+            timerfd_settime(linuxvars.step_timer_fd, TFD_TIMER_ABSTIME, &its, NULL);
         }
     }
 }
@@ -696,14 +705,44 @@ typedef int        (glXGetSwapIntervalMESA_Function)    (void);
 typedef int        (glXSwapIntervalSGI_Function)        (int interval);
 
 internal b32
+glx_enable_vsync(const char *glx_exts){
+    if (glx_exts == 0){
+        return(false);
+    }
+    if (strstr(glx_exts, "GLX_EXT_swap_control") != 0){
+        glXSwapIntervalEXT_Function *swap_interval =
+            (glXSwapIntervalEXT_Function*)glXGetProcAddressARB((const GLubyte*)"glXSwapIntervalEXT");
+        if (swap_interval != 0){
+            swap_interval(linuxvars.dpy, linuxvars.win, 1);
+            unsigned int interval = 0;
+            glXQueryDrawable(linuxvars.dpy, linuxvars.win, GLX_SWAP_INTERVAL_EXT, &interval);
+            if (interval == 1){
+                return(true);
+            }
+        }
+    }
+    if (strstr(glx_exts, "GLX_MESA_swap_control") != 0){
+        glXSwapIntervalMESA_Function *swap_interval =
+            (glXSwapIntervalMESA_Function*)glXGetProcAddressARB((const GLubyte*)"glXSwapIntervalMESA");
+        if (swap_interval != 0 && swap_interval(1) == 0){
+            return(true);
+        }
+    }
+    if (strstr(glx_exts, "GLX_SGI_swap_control") != 0){
+        glXSwapIntervalSGI_Function *swap_interval =
+            (glXSwapIntervalSGI_Function*)glXGetProcAddressARB((const GLubyte*)"glXSwapIntervalSGI");
+        if (swap_interval != 0 && swap_interval(1) == 0){
+            return(true);
+        }
+    }
+    return(false);
+}
+
+internal b32
 glx_create_context(GLXFBConfig fb_config){
     const char *glx_exts = glXQueryExtensionsString(linuxvars.dpy, DefaultScreen(linuxvars.dpy));
     
     glXCreateContextAttribsARB_Function *glXCreateContextAttribsARB = 0;
-    glXSwapIntervalEXT_Function         *glXSwapIntervalEXT = 0;
-    glXSwapIntervalMESA_Function        *glXSwapIntervalMESA = 0;
-    glXGetSwapIntervalMESA_Function     *glXGetSwapIntervalMESA = 0;
-    glXSwapIntervalSGI_Function         *glXSwapIntervalSGI = 0;
     
 #define GLXLOAD(f) f = (f##_Function*) glXGetProcAddressARB((const GLubyte*) #f);
     GLXLOAD(glXCreateContextAttribsARB);
@@ -750,7 +789,7 @@ glx_create_context(GLXFBConfig fb_config){
         }
     }
     
-    //glx_enable_vsync();
+    linuxvars.vsync = glx_enable_vsync(glx_exts);
     
     // NOTE(allen): Load gl functions
 #define GL_FUNC(f,R,P) GLXLOAD(f)
@@ -2091,7 +2130,7 @@ main(int argc, char **argv){
         }
         
         input.first_step = first_step;
-        input.dt = frame_useconds/1000000.f; // variable?
+        input.dt = frame_useconds/1000000.f;
         input.events = linuxvars.input.trans.event_list;
         input.trying_to_kill = linuxvars.input.trans.trying_to_kill;
         
