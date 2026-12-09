@@ -1,109 +1,62 @@
-//- background
-defcolor_back                       =  0xFF000000;
+defcolor_back                  = 0xFF000000;
+defcolor_text_default          = 0xFFC4A882;
+defcolor_back_cycle            = {0x08FFE5B1, 0x0CFFE5B1};
+defcolor_text_cycle            = {0xFFC4A882, 0xFFC4A882, 0xFFC4A882, 0xFFC4A882};
 
-defcolor_back_cycle                 = {
-0x08C4A882,
- 0x0CC4A882
-};
+defcolor_margin                = 0xFF2C261D;
+defcolor_margin_hover          = 0xFF473D2F;
+defcolor_margin_active         = 0xFFA0896A;
+defcolor_list_item             = {0xFF1F1B15, 0xFF262019};
+defcolor_list_item_hover       = {0xFF3D3428, 0xFF2C261D};
+defcolor_list_item_active      = {0xFF544838, 0xFF4B4132};
 
-//- lister
+defcolor_bar                   = 0xFF2C261D;
+defcolor_base                  = defcolor_text_default;
+defcolor_pop1                  = 0xFFE8C79A;
+defcolor_pop2                  = 0xFF8F7A5F;
+defcolor_vim_filebar_pop       = 0xFFC4A882;
+defcolor_vim_chord_text        = 0xFFE8C79A;
+defcolor_vim_chord_unresolved  = 0xFFE8C79A;
+defcolor_vim_chord_error       = 0xFFE8C79A;
+defcolor_line_numbers_back     = 0xFF0A0907;
+defcolor_line_numbers_text     = 0xFF544838;
 
-defcolor_margin                     = 0xFF3A3632;
-defcolor_margin_hover               = 0xFF524B44;
-defcolor_margin_active              = 0xFFA8977C;
+defcolor_cursor                = {0xFFFFE5B1, 0xFFFFE5B1};
+defcolor_at_cursor             = 0xFF000000;
+defcolor_mark                  = 0xFFFFE5B1;
+nasr_mark_color                = 0xFFFFE5B1;
+nasr_cursor_inactive           = 0x40FFE5B1;
+nasr_vim_cursor_normal         = 0xFFFFE5B1;
+nasr_vim_cursor_insert         = nasr_vim_cursor_normal;
+nasr_vim_cursor_visual         = 0xFF8F7A5F;
 
-defcolor_list_item                  = {
-0xFF2E2B28,
- 0xFF34302C
-};
+defcolor_highlight_cursor_line = 0xFF15120E;
+defcolor_highlight             = 0xFF352E23;
+defcolor_at_highlight          = 0xFFFFE5B1;
+defcolor_highlight_junk        = 0xFF2C261D;
+defcolor_highlight_white       = 0xFF1F1B15;
+defcolor_paste                 = 0xFFD6B78E;
+defcolor_undo                  = 0xFFD6B78E;
 
-defcolor_list_item_hover            = {
-0xFF4A443E,
- 0xFF3A3632
-};
+defcolor_comment               = 0xFF5E513F;
+defcolor_comment_pop           = {0xFFA18A6B, 0xFFE8C79A};
+defcolor_keyword               = 0xFFEBC99C;
+defcolor_preproc               = 0xFFD6B78E;
+defcolor_include               = 0xFF917C60;
+defcolor_str_constant          = 0xFF917C60;
+defcolor_char_constant         = 0xFF917C60;
+defcolor_int_constant          = 0xFFD6B78E;
+defcolor_float_constant        = 0xFFD6B78E;
+defcolor_bool_constant         = 0xFFD6B78E;
 
-defcolor_list_item_active           = {
-    0xFF5C4F3C,
-    0xFF524738
-};
-
-//- cursor
-defcolor_cursor                     = {
-0xFFff9f30,
-0xFFff9f30,
-};
-
-defcolor_at_cursor                  = 0xFF111111;
-
-nasr_mark_color                     = 0xFFff9f30;
-defcolor_mark                       = 0xFFff9f30;
-nasr_vim_cursor_normal              = 0xFFff9f30;
-
-nasr_vim_cursor_insert              = nasr_vim_cursor_normal;
-nasr_vim_cursor_visual              = 0xFF009f43;
-
-nasr_cursor_inactive                = 0x40F0A030;
-
-defcolor_highlight_cursor_line      = 0xFF1A2610;
-
-defcolor_highlight                  = 0xFF303040;
-defcolor_at_highlight               = 0xFFFFffDD;
-
-//- text
-defcolor_text_default               = 0xFFC4A882;
-defcolor_text_cycle                 = {
-0xFFC4A882,
- 0xFFC4A882,
- 0xFFC4A882,
- 0xFFC4A882
-};
-
-// NOTE:
-// TODO:
-defcolor_comment                    = 0xFF666666;
-defcolor_comment_pop                = {
-0xFF24634F,
- 0xFF7a2828
-};
-
-defcolor_str_constant               = 0xFF6B8E23;
-defcolor_char_constant              = 0xFF6B8E23;
-defcolor_include                    = 0xFF6B8E23;
-
-defcolor_int_constant               = 0xFFCFA882;
-defcolor_float_constant             = 0xFFCFA882;
-defcolor_bool_constant              = 0xFFCFA882;
-
-defcolor_preproc                    = 0xFFCFA882;
-defcolor_special_character          = 0xFFFF0000;
-defcolor_ghost_character            = 0xFF3D2B1A;
-
-defcolor_paste                      = 0xFFCFA882;
-defcolor_undo                       = 0xFFCFA882;
-
-defcolor_highlight_junk             = 0xFF3A0A00;
-defcolor_highlight_white            = 0xFF003A3A;
-
-defcolor_line_numbers_back          = 0xFF111111;
-defcolor_line_numbers_text          = 0xFF6B5A45;
-
-defcolor_type                       = 0xFFCFC0A0;
-defcolor_keyword                    = 0xFFCFC0A0 ;
-defcolor_struct                     = 0xFFCFC0A0;
-defcolor_primitive                  = 0xFFCFC0A0 ;
-defcolor_enum                       = 0xFFCFC0A0;
-defcolor_global                     = 0xFFCFC0A0;
-defcolor_control                    = 0xFFCFC0A0;
-defcolor_function                   = 0xFF99451F;
-defcolor_macro                      = 0xFF99451F;
-defcolor_non_text                   = 0xFF5C4D3C;
-
-defcolor_vim_filebar_pop            = 0xFFc4a882;
-defcolor_bar                        = 0xFF3a3632;
-defcolor_base                       = defcolor_text_default;
-defcolor_pop1                       = 0xFFC48050;
-defcolor_pop2                       = 0xFF8C4A2A;
-
-defcolor_vim_chord_text             = 0xFFC48050;
-defcolor_vim_chord_unresolved       = 0xFFC48050;
-defcolor_vim_chord_error            = 0xFFC48050;
+defcolor_type                  = 0xFFEBC99C;
+defcolor_primitive             = 0xFFEBC99C;
+defcolor_struct                = 0xFFEBC99C;
+defcolor_enum                  = 0xFFEBC99C;
+defcolor_function              = 0xFFFFE5B1;
+defcolor_macro                 = 0xFFFFE5B1;
+defcolor_global                = 0xFFEBC99C;
+defcolor_control               = 0xFFEBC99C;
+defcolor_special_character     = 0xFFFFE5B1;
+defcolor_ghost_character       = 0xFF302920;
+defcolor_non_text              = 0xFF473D2F;

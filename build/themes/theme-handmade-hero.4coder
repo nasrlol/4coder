@@ -1,70 +1,63 @@
-// Created by: Casey Muratori
+defcolor_back                  = 0xFF161616;
+defcolor_text_default          = 0xFFA08563;
+defcolor_back_cycle            = {0x0CA00000, 0x0800A000, 0x080000A0, 0x08A0A000};
+defcolor_text_cycle            = {0xFFA00000, 0xFF00A000, 0xFF0020B0, 0xFFA0A000};
 
-defcolor_back = 0xFF161616;
-defcolor_margin = 0xFF262626;
-defcolor_margin_hover = 0xFF333333;
-defcolor_margin_active = 0xFF404040;
-defcolor_list_item = {defcolor_margin, defcolor_back};
-defcolor_list_item_hover = {defcolor_margin_hover, defcolor_margin};
-defcolor_list_item_active = {defcolor_margin_active, defcolor_margin_active};
-defcolor_cursor = {0xFF40FF40, 0xFFFF4040};
-defcolor_at_cursor = defcolor_back;
+defcolor_margin                = 0xFF262626;
+defcolor_margin_hover          = 0xFF333333;
+defcolor_margin_active         = 0xFF404040;
+defcolor_list_item             = {defcolor_margin, defcolor_back};
+defcolor_list_item_hover       = {defcolor_margin_hover, defcolor_margin};
+defcolor_list_item_active      = {defcolor_margin_active, defcolor_margin_active};
+
+defcolor_bar                   = 0xFFCACACA;
+defcolor_bar_active            = FFA8A8A8;
+defcolor_base                  = 0xFF000000;
+defcolor_pop1                  = 0xFF03CF0C;
+defcolor_pop2                  = 0xFFFF0000;
+defcolor_vim_filebar_pop       = defcolor_mark;
+defcolor_vim_chord_text        = defcolor_text_default;
+defcolor_vim_chord_unresolved  = defcolor_mark;
+defcolor_vim_chord_error       = defcolor_special_character;
+defcolor_line_numbers_back     = 0xFF202020;
+defcolor_line_numbers_text     = 0xFF484848;
+
+defcolor_cursor                = {0xFF40FF40, 0xFFFF4040};
+defcolor_at_cursor             = defcolor_back;
+defcolor_mark                  = 0xFF808080;
+nasr_mark_color                = defcolor_mark;
+nasr_cursor_inactive           = defcolor_margin_hover;
+nasr_vim_cursor_normal         = defcolor_cursor;
+nasr_vim_cursor_insert         = defcolor_mark;
+nasr_vim_cursor_visual         = defcolor_special_character;
+
 defcolor_highlight_cursor_line = 0xFF121E12;
-defcolor_highlight = 0xFF703419;
-defcolor_mark = 0xFF808080;
-defcolor_text_default = 0xFFA08563;
-defcolor_at_highlight = 0xFFCDAA7D;
-defcolor_comment = 0xFF7D7D7D;
-defcolor_comment_pop = {0xFF00A000, 0xFFA00000};
-defcolor_keyword = 0xFFCD950C;
-defcolor_str_constant = 0xFF6B8E23;
-defcolor_char_constant = defcolor_str_constant;
-defcolor_int_constant = defcolor_str_constant;
-defcolor_float_constant = defcolor_str_constant;
-defcolor_bool_constant = defcolor_str_constant;
-defcolor_include = defcolor_str_constant;
-defcolor_preproc = 0xFFDAB98F;
-defcolor_special_character = 0xFFFF0000;
-defcolor_ghost_character = 0xFF5B4D3C;
+defcolor_highlight             = 0xFF703419;
+defcolor_at_highlight          = 0xFFCDAA7D;
+defcolor_highlight_junk        = 0xFF3A0000;
+defcolor_highlight_white       = 0xFF003A3A;
+defcolor_paste                 = 0xFFFFBB00;
+defcolor_undo                  = 0xFF80005D;
 
-defcolor_paste = 0xFFFFBB00;
+defcolor_comment               = 0xFF7D7D7D;
+defcolor_comment_pop           = {0xFF00A000, 0xFFA00000};
+defcolor_keyword               = 0xFFCD950C;
+defcolor_preproc               = 0xFFDAB98F;
+defcolor_include               = defcolor_str_constant;
+defcolor_str_constant          = 0xFF6B8E23;
+defcolor_char_constant         = defcolor_str_constant;
+defcolor_int_constant          = defcolor_str_constant;
+defcolor_float_constant        = defcolor_str_constant;
+defcolor_bool_constant         = defcolor_str_constant;
 
-defcolor_undo = 0xFF80005D;
-
-defcolor_highlight_junk = 0xFF3A0000;
-defcolor_highlight_white = 0xFF003A3A;
-
-defcolor_bar = 0xFFCACACA;
-defcolor_bar_active = FFA8A8A8;
-defcolor_base = 0xFF000000;
-defcolor_pop1 = 0xFF03CF0C;
-defcolor_pop2 = 0xFFFF0000;
-
-defcolor_back_cycle = {0x0CA00000, 0x0800A000, 0x080000A0, 0x08A0A000};
-defcolor_text_cycle = {0xFFA00000, 0xFF00A000, 0xFF0020B0, 0xFFA0A000};
-
-defcolor_line_numbers_back = 0xFF202020;
-defcolor_line_numbers_text = 0xFF484848;
-
-//- byp / vim / nasr colors. Missing ids render as magenta (0xFF990099),
-//  so map them onto this theme's existing colors.
-defcolor_type                       = defcolor_keyword;
-defcolor_struct                     = defcolor_keyword;
-defcolor_primitive                  = defcolor_keyword;
-defcolor_enum                       = defcolor_int_constant;
-defcolor_global                     = defcolor_text_default;
-defcolor_control                    = defcolor_keyword;
-defcolor_function                   = defcolor_text_default;
-defcolor_macro                      = defcolor_preproc;
-defcolor_non_text                   = defcolor_text_default;
-
-defcolor_vim_filebar_pop            = defcolor_mark;
-defcolor_vim_chord_text             = defcolor_text_default;
-defcolor_vim_chord_unresolved       = defcolor_mark;
-defcolor_vim_chord_error            = defcolor_special_character;
-
-nasr_vim_cursor_normal              = defcolor_cursor;
-nasr_vim_cursor_insert              = defcolor_mark;
-nasr_vim_cursor_visual              = defcolor_special_character;
-nasr_mark_color                     = defcolor_mark;
-nasr_cursor_inactive                = defcolor_margin_hover;
+defcolor_type                  = defcolor_keyword;
+defcolor_primitive             = defcolor_keyword;
+defcolor_struct                = defcolor_keyword;
+defcolor_enum                  = defcolor_int_constant;
+defcolor_function              = defcolor_text_default;
+defcolor_macro                 = defcolor_preproc;
+defcolor_global                = defcolor_text_default;
+defcolor_control               = defcolor_keyword;
+defcolor_special_character     = 0xFFFF0000;
+defcolor_ghost_character       = 0xFF5B4D3C;
+defcolor_non_text              = defcolor_text_default;
