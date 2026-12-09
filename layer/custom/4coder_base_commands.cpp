@@ -674,6 +674,12 @@ write_text(Application_Links *app, String_Const_u8 insert){
   CUSTOM_DOC("Closes the currently active panel if it is not the only panel open.")
   {
   View_ID view = get_active_view(app, Access_Always);
+  // NOTE(nasr): passive views (tab bar, build footer) count as panels, so the core's
+  // "last panel" check never fires; refuse to close the last regular panel ourselves
+  if (view_get_is_passive(app, view) ||
+      get_next_view_looped_primary_panels(app, view, Access_Always) == view){
+  return;
+  }
   view_close(app, view);
   }
 
