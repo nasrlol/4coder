@@ -679,7 +679,7 @@ CUSTOM_DOC("Toggles buffer peek")
   if(pos >= 0){
   vim_push_jump(app, view);
   Vim_Motion_Block vim_motion_block(app);
-  view_set_cursor_and_preferred_x(app, view, seek_pos(pos));
+  jump_land(app, view, buffer, seek_pos(pos));
   }else{
   Scratch_Block scratch(app);
   vim_set_bottom_text(push_stringf(scratch, "Mark %c not set", c));
@@ -690,8 +690,7 @@ CUSTOM_DOC("Toggles buffer peek")
   Vim_Global_Mark mark = vim_global_marks[c-'A'];
   if(mark.buffer_id.id){
   vim_push_jump(app, view);
-  view_set_buffer(app, view, mark.buffer_id.id, 0);
-  view_set_cursor_and_preferred_x(app, view, seek_pos(mark.pos));
+  jump_land(app, view, mark.buffer_id.id, seek_pos(mark.pos));
   }else{
   Scratch_Block scratch(app);
   vim_set_bottom_text(push_stringf(scratch, "Mark %c not set", c));

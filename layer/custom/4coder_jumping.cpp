@@ -68,23 +68,87 @@ diagnostic_seek(Application_Links *app, Arena *arena, Buffer_ID buffer, Parsed_J
  view_set_cursor_and_preferred_x(app, view, seek);
  }
 
+ struct Jump_Landing{
+ View_ID view;
+ Buffer_ID buffer;
+ i64 pos;
+ u64 expires_at;
+ };
+
+ global Jump_Landing jump_landing;
+
+ function void
+ jump_land(Application_Links *app, View_ID view, Buffer_ID buffer, Buffer_Seek seek){
+ if(!buffer_exists(app, buffer)){ return; }
+ b32 changed_buffer = view_get_buffer(app, view, Access_Always) != buffer;
+ if(changed_buffer && !view_set_buffer(app, view, buffer, 0)){ return; }
+
+ Buffer_Cursor target = view_compute_cursor(app, view, seek);
+ Rect_f32 region = view_get_buffer_region(app, view);
+ Buffer_Point point = view_get_buffer_scroll(app, view).position;
+ Text_Layout_ID layout = text_layout_create(app, buffer, region, point);
+ Rect_f32 cell = text_layout_character_on_screen(app, layout, target.pos);
+ text_layout_free(app, layout);
+ b32 visible_y = rect_height(cell) > 0.f && in_range(region.y0, rect_center(cell).y, region.y1);
+
+ view_set_cursor_and_preferred_x(app, view, seek_pos(target.pos));
+ if(visible_y || auto_center_after_jumps){
+  if(!visible_y){
+   // Use the target's visual row, including its offset within a wrapped line.
+   cell = view_relative_box_of_pos(app, view, target.line, target.pos);
+   cell.x0 += region.x0 - point.pixel_shift.x;
+   cell.x1 += region.x0 - point.pixel_shift.x;
+   point.line_number = target.line;
+   f32 context = Max(0.f, (rect_height(region) - rect_height(cell))/3.f);
+   point.pixel_shift.y = cell.y0 - context;
+  }
+  if(rect_width(cell) <= 0.f || !in_range(region.x0, rect_center(cell).x, region.x1)){
+   point.pixel_shift.x = view_get_buffer_scroll(app, view).target.pixel_shift.x;
+  }
+  // Cursor setters normally scroll near the margins. Keep the viewport that
+  // was actually on screen when the target was already visible.
+  view_set_buffer_scroll(app, view, {point, point}, SetBufferScroll_NoCursorChange);
+ }
+
+ jump_landing = {};
+ if(changed_buffer || !visible_y){
+  jump_landing = {view, buffer, target.pos, system_now_time() + 300000};
+ }
+ }
+
+ function void
+ draw_jump_landing(Application_Links *app, View_ID view, Buffer_ID buffer,
+                   Text_Layout_ID layout, i64 cursor_pos){
+ if(view == jump_landing.view && buffer == jump_landing.buffer && cursor_pos == jump_landing.pos){
+  u64 now = system_now_time();
+  if(now >= jump_landing.expires_at){ return; }
+  Rect_f32 cell = text_layout_character_on_screen(app, layout, cursor_pos);
+  if(rect_height(cell) > 0.f){
+   ARGB_Color accent = fcolor_resolve(fcolor_id(defcolor_pop1));
+   draw_rectangle(app, Rf32(rect_range_x(text_layout_region(app, layout)), rect_range_y(cell)),
+                  0.f, (accent & 0x00FFFFFF) | 0x38000000);
+   // Earlier animation frames can replace the wakeup. Request only the expiry again.
+   animate_in_n_milliseconds(app, (u32)((jump_landing.expires_at - now + 999)/1000));
+  }
+ }
+ }
+
+ function void
+ jump_to_location(Application_Links *app, View_ID view, Buffer_ID buffer, Buffer_Seek seek){
+ view_set_active(app, view);
+ jump_land(app, view, buffer, seek);
+ if(auto_center_after_jumps){ no_mark_snap_to_cursor(app, view); }
+ }
+
  function void
  jump_to_location(Application_Links *app, View_ID view, Buffer_ID buffer, i64 pos){
- view_set_active(app, view);
- set_view_to_location(app, view, buffer, seek_pos(pos));
- if (auto_center_after_jumps){
- center_view(app);
- }
+ jump_to_location(app, view, buffer, seek_pos(pos));
  }
 
  function void
  jump_to_location(Application_Links *app, View_ID view, Buffer_ID buffer,
  Name_Line_Column_Location location){
- view_set_active(app, view);
- set_view_to_location(app, view, buffer, seek_line_col(location.line, location.column));
- if (auto_center_after_jumps){
- center_view(app);
- }
+ jump_to_location(app, view, buffer, seek_line_col(location.line, location.column));
  }
 
  function void
@@ -98,11 +162,7 @@ diagnostic_seek(Application_Links *app, Arena *arena, Buffer_ID buffer, Parsed_J
 
  function void
  jump_to_location(Application_Links *app, View_ID view, Buffer_ID buffer, ID_Pos_Jump_Location location){
- view_set_active(app, view);
- set_view_to_location(app, view, buffer, seek_pos(location.pos));
- if (auto_center_after_jumps){
- center_view(app);
- }
+ jump_to_location(app, view, buffer, location.pos);
  }
 
  function void

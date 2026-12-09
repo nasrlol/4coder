@@ -20,7 +20,7 @@ function i64 vim_pattern_inner_v(Application_Links *app, Buffer_Seek_String_Flag
  if(new_pos > 0 && new_pos != buffer_size){
  vim_push_jump(app, view);
  Vim_Motion_Block vim_motion_block(app, new_pos + pattern->size-1);
- view_set_cursor_and_preferred_x(app, view, seek_pos(new_pos));
+ jump_land(app, view, buffer, seek_pos(new_pos));
  }
  }
 
@@ -32,7 +32,7 @@ function i64 vim_pattern_inner_v(Application_Links *app, Buffer_Seek_String_Flag
  if(new_pos > 0 && new_pos != buffer_size){
  vim_push_jump(app, view);
  Vim_Motion_Block vim_motion_block(app);
- view_set_cursor_and_preferred_x(app, view, seek_pos(new_pos));
+ jump_land(app, view, buffer, seek_pos(new_pos));
  }
  }
 

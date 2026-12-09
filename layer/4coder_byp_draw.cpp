@@ -1365,6 +1365,7 @@ byp_draw_compile_errors(Application_Links *app, Buffer_ID buffer, Text_Layout_ID
  i64 line_number = get_line_number_from_pos(app, buffer, cursor_pos);
  draw_line_highlight(app, text_layout_id, line_number, fcolor_id(defcolor_highlight_cursor_line));
  }
+ draw_jump_landing(app, view_id, buffer, text_layout_id, cursor_pos);
 
  if(is_active_view && byp_col_cursor.pos > 0){
  byp_col_cursor = buffer_compute_cursor(app, buffer, seek_line_col(byp_col_cursor.line, byp_col_cursor.col));
@@ -1446,6 +1447,7 @@ byp_draw_compile_errors(Application_Links *app, Buffer_ID buffer, Text_Layout_ID
  fold_draw(app, buffer, text_layout_id);
 
  vim_draw_search_highlight(app, view_id, buffer, text_layout_id, cursor_roundness);
+ nasr_draw_jump_edit_preview(app, view_id, buffer, text_layout_id);
 
  switch(fcoder_mode){
  case FCoderMode_Original:{

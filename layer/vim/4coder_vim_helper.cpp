@@ -147,22 +147,7 @@ function void vim_advance_cursor_blink(Frame_Info frame_info){
  function void vim_set_jump(Application_Links *app, View_ID view, Vim_Jump_List *jump_list, u64 pos){
  jump_list->pos = pos;
  Point_Stack_Slot *slot = &jump_list->markers[pos % ArrayCount(jump_list->markers)];
- bool recenter = false;
- Buffer_ID buffer = view_get_buffer(app, view, Access_ReadVisible);
- if(slot->buffer != buffer){
- view_set_buffer(app, view, slot->buffer, 0);
- recenter = true;
- }else{
- Buffer_Point buffer_point = view_get_buffer_scroll(app, view).position;
- Rect_f32 region = view_get_buffer_region(app, view);
- Text_Layout_ID text_layout_id = text_layout_create(app, buffer, region, buffer_point);
- Range_i64 visible_range = text_layout_get_visible_range(app, text_layout_id);
- text_layout_free(app, text_layout_id);
- recenter = !range_contains(visible_range, slot->object);
- }
- view_set_cursor_and_preferred_x(app, view, seek_pos(slot->object));
-
- if(recenter){ center_view(app); }
+ jump_land(app, view, slot->buffer, seek_pos(slot->object));
  }
 
  function void vim_dec_jump(Application_Links *app, View_ID view){

@@ -354,8 +354,8 @@
   f32 available = Min(glyph_height, rect_height(*cell));
   if(available > 0.f){
    f32 height = available*scale;
-   cell->y0 += 0.5f*(available - height);
-   cell->y1 = cell->y0 + height;
+   cell->y1 = cell->y0 + available;
+   cell->y0 = cell->y1 - height;
   }
  }
  }

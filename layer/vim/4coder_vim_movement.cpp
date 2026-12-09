@@ -38,23 +38,34 @@ VIM_COMMAND_SIG(vim_begin_line){
 
   VIM_COMMAND_SIG(vim_file_top){
   nasr_reset_cursor_trails();
-  vim_push_jump(app, get_active_view(app, Access_ReadVisible));
+  View_ID view = get_active_view(app, Access_ReadVisible);
+  vim_push_jump(app, view);
   Vim_Motion_Block vim_motion_block(app);
   vim_state.params.edit_type = EDIT_LineWise;
-  goto_beginning_of_file(app);
-  move_vertical_lines(app, vim_consume_number()-1);
+  i32 count = vim_consume_number();
+  if(count == 1){
+   jump_land(app, view, view_get_buffer(app, view, Access_ReadVisible), seek_pos(0));
+   no_mark_snap_to_cursor_if_shift(app, view);
+  }else{
+   goto_beginning_of_file(app);
+   move_vertical_lines(app, count - 1);
+  }
   }
 
 
   VIM_COMMAND_SIG(vim_goto_line){
   nasr_reset_cursor_trails();
-  vim_push_jump(app, get_active_view(app, Access_ReadVisible));
+  View_ID view = get_active_view(app, Access_ReadVisible);
+  Buffer_ID buffer = view_get_buffer(app, view, Access_ReadVisible);
+  vim_push_jump(app, view);
   Vim_Motion_Block vim_motion_block(app);
   vim_state.params.edit_type = EDIT_LineWise;
-  if(vim_state.number == 0){ goto_end_of_file(app); }
+  if(vim_state.number == 0){
+   jump_land(app, view, buffer, seek_pos(buffer_get_size(app, buffer)));
+   no_mark_snap_to_cursor_if_shift(app, view);
+  }
   else{
-  View_ID view = get_active_view(app, Access_ReadVisible);
-  view_set_cursor_and_preferred_x(app, view, seek_line_col(vim_consume_number(), 0));
+   jump_land(app, view, buffer, seek_line_col(vim_consume_number(), 0));
   }
   }
 

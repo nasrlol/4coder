@@ -1,8 +1,8 @@
 //~ NOTE(nasr): jump labels (avy / leap style)
 // `s` + two characters labels every match on screen, `Leader j` labels the first non-blank of
 // every visible line; typing a label jumps there. Matches in the active view nearest the cursor
-// get the single-letter labels, other panels come after. In visual mode only the active view is
-// searched so the jump extends the selection. Disable with `nasr_disable_jump_labels`.
+// get the single-letter labels, other panels come after. Visual and operator motions search
+// the active view. Disable labels with `nasr_disable_jump_labels`.
 
 #define NASR_JUMP_MAX 676 // every one- and two-letter label of the alphabet below
 
@@ -22,6 +22,13 @@ struct Nasr_Jump_State{
  Nasr_Jump_Target targets[NASR_JUMP_MAX];
 };
 global Nasr_Jump_State nasr_jump;
+
+struct Nasr_Jump_Preview{
+ View_ID view;
+ Buffer_ID buffer;
+ Range_i64 range;
+};
+global Nasr_Jump_Preview nasr_jump_preview;
 
 // home row first, so the nearest matches get the easiest keys
 global char nasr_jump_alphabet[] = "asdfghjklqwertyuiopzxcvbnm";
@@ -64,10 +71,9 @@ nasr_jump_add(View_ID view, i64 pos, i64 distance){
 
 // NOTE(nasr): smartcase: an uppercase character in the needle makes the search case sensitive
 function void
-nasr_jump_collect(Application_Links *app, Nasr_Jump_Kind kind, u8 needle0, u8 needle1){
+nasr_jump_collect(Application_Links *app, Nasr_Jump_Kind kind, b32 active_only, u8 needle0, u8 needle1){
  nasr_jump.count = 0;
  View_ID active = get_active_view(app, Access_Always);
- b32 active_only = (vim_state.mode == VIM_Visual);
  b32 case_sensitive = (character_is_upper(needle0) || character_is_upper(needle1));
  if(!case_sensitive){
   needle0 = character_to_lower(needle0);
@@ -155,12 +161,12 @@ nasr_jump_target_matches_typed(Nasr_Jump_Target *target){
  return true;
 }
 
-// NOTE(nasr): shows the labels and reads label keys until one target is left, then jumps there
-function void
-nasr_jump_run(Application_Links *app){
+// Show labels until one target is left.
+function Nasr_Jump_Target *
+nasr_jump_pick(Application_Links *app){
  if(nasr_jump.count == 0){
   vim_set_bottom_text(string_u8_litexpr("jump: no matches"));
-  return;
+  return 0;
  }
  nasr_jump_assign_labels();
  nasr_jump.typed_len = 0;
@@ -186,35 +192,102 @@ nasr_jump_run(Application_Links *app){
   if(matches == 1){ hit = last; }
  }
  nasr_jump.active = false;
+ return hit;
+}
 
- if(hit != 0){
-  vim_push_jump(app, hit->view);
-  if(hit->view != get_active_view(app, Access_Always)){
-   view_set_active(app, hit->view);
-  }
-  view_set_cursor_and_preferred_x(app, hit->view, seek_pos(hit->pos));
+function void
+nasr_jump_move(Application_Links *app, Nasr_Jump_Target *hit){
+ vim_push_jump(app, hit->view);
+ if(hit->view != get_active_view(app, Access_Always)){
+  view_set_active(app, hit->view);
  }
+ Buffer_ID buffer = view_get_buffer(app, hit->view, Access_Always);
+ jump_land(app, hit->view, buffer, seek_pos(hit->pos));
+}
+
+function b32
+nasr_jump_confirm_edit(Application_Links *app, View_ID view, Buffer_ID buffer, Range_i64 range){
+ Scratch_Block scratch(app);
+ String_Const_u8 previous_message = push_string_copy(scratch, vim_bot_text.string);
+ nasr_jump_preview = {view, buffer, range};
+ vim_set_bottom_text(string_u8_litexpr("jump edit: Enter to apply  Esc to cancel"));
+
+ b32 confirmed = false;
+ for(;;){
+  User_Input input = get_next_input(app, EventProperty_AnyKey,
+                                    EventProperty_Escape|EventProperty_MouseButton|EventProperty_ViewActivation);
+  if(input.abort){ break; }
+  if(input.event.kind == InputEventKind_KeyStroke && input.event.key.code == KeyCode_Return){
+   confirmed = true;
+   break;
+  }
+ }
+ nasr_jump_preview = {};
+ vim_set_bottom_text(previous_message);
+ return confirmed;
+}
+
+function b32
+nasr_jump_2char_inner(Application_Links *app, b32 operator_pending){
+ if(def_get_config_b32(vars_save_string_lit("nasr_disable_jump_labels"))){ return false; }
+ u8 c0 = vim_query_user_key(app, string_u8_litexpr("jump: "));
+ if(c0 == 0){ return false; }
+ Scratch_Block scratch(app);
+ u8 c1 = vim_query_user_key(app, push_stringf(scratch, "jump: %c", c0));
+ if(c1 == 0){ return false; }
+
+ View_ID view = get_active_view(app, Access_Always);
+ Buffer_ID buffer = view_get_buffer(app, view, Access_Always);
+ i64 origin = view_get_cursor_pos(app, view);
+ History_Record_Index history = (operator_pending ? buffer_history_get_current_state_index(app, buffer) : 0);
+ nasr_jump_collect(app, NasrJump_Chars, operator_pending || vim_state.mode == VIM_Visual, c0, c1);
+ Nasr_Jump_Target *hit = nasr_jump_pick(app);
+ if(hit == 0){ return false; }
+
+ if(operator_pending){
+  i64 target = hit->pos;
+  // An exclusive charwise motion uses exactly the span between the two cursor positions.
+  if(def_get_config_b32(vars_save_string_lit("nasr_jump_edit_preview")) &&
+     !nasr_jump_confirm_edit(app, view, buffer, Ii64(origin, target))){ return false; }
+  if(view != get_active_view(app, Access_Always) || buffer != view_get_buffer(app, view, Access_Always) ||
+     origin != view_get_cursor_pos(app, view) || history != buffer_history_get_current_state_index(app, buffer)){
+   return false;
+  }
+  Vim_Motion_Block motion(app, origin);
+  vim_state.params.edit_type = EDIT_CharWise;
+  vim_state.params.clusivity = VIM_Exclusive;
+  jump_land(app, view, buffer, seek_pos(target));
+ }else{
+  nasr_jump_move(app, hit);
+ }
+ return true;
 }
 
 CUSTOM_COMMAND_SIG(nasr_jump_2char)
-CUSTOM_DOC("Jump labels: type two characters, then the label of the match to jump to. Searches every visible panel (only the active one in visual mode).")
+CUSTOM_DOC("Jump labels: type two characters, then the label. With a Vim operator, use the active panel and optionally preview the edit before applying it.")
 {
- if(def_get_config_b32(vars_save_string_lit("nasr_disable_jump_labels"))){ return; }
- u8 c0 = vim_query_user_key(app, string_u8_litexpr("jump: "));
- if(c0 == 0){ return; }
- Scratch_Block scratch(app);
- u8 c1 = vim_query_user_key(app, push_stringf(scratch, "jump: %c", c0));
- if(c1 == 0){ return; }
- nasr_jump_collect(app, NasrJump_Chars, c0, c1);
- nasr_jump_run(app);
+ b32 operator_pending = (vim_state.params.request != REQUEST_None);
+ if(!nasr_jump_2char_inner(app, operator_pending) && operator_pending){ vim_reset_state(); }
 }
 
 CUSTOM_COMMAND_SIG(nasr_jump_line)
 CUSTOM_DOC("Jump labels: label the first non-blank character of every visible line, then type a label to jump there.")
 {
  if(def_get_config_b32(vars_save_string_lit("nasr_disable_jump_labels"))){ return; }
- nasr_jump_collect(app, NasrJump_Lines, 0, 0);
- nasr_jump_run(app);
+ nasr_jump_collect(app, NasrJump_Lines, vim_state.mode == VIM_Visual, 0, 0);
+ if(Nasr_Jump_Target *hit = nasr_jump_pick(app)){
+  nasr_jump_move(app, hit);
+ }
+}
+
+function void
+nasr_draw_jump_edit_preview(Application_Links *app, View_ID view, Buffer_ID buffer, Text_Layout_ID layout){
+ if(nasr_jump_preview.view != view || nasr_jump_preview.buffer != buffer){ return; }
+ Range_i64 range = range_intersect(nasr_jump_preview.range, text_layout_get_visible_range(app, layout));
+ if(range.min < range.max){
+  draw_character_block(app, layout, range, 0.f, fcolor_id(defcolor_highlight));
+  paint_text_color_fcolor(app, layout, range, fcolor_id(defcolor_at_highlight));
+ }
 }
 
 // NOTE(nasr): called from the render hook after the text, so the labels sit on top of it
