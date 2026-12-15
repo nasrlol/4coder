@@ -301,8 +301,50 @@ vim_panel_resize_step(Application_Links *app, Dimension dim, f32 sign){
  i32 raw_count = vim_state.number;
  vim_consume_number();
  f32 cell_px = (dim == Dimension_Y) ? m.line_height : m.normal_advance;
- f32 units = (raw_count > 0) ? (f32)raw_count : ((dim == Dimension_Y) ? 4.f : 8.f);
+ f32 units = (raw_count > 0) ? (f32)raw_count : ((dim == Dimension_Y) ? 1.f : 2.f);
  vim_panel_resize_px(app, dim, sign * units * cell_px);
+}
+
+// Directional resize: moves the nearest divider along `dim` by delta_px in screen
+// space (positive = right/down), regardless of which side the active panel is on.
+function void
+vim_panel_move_border_px(Application_Links *app, Dimension dim, f32 delta_px){
+ View_ID active = get_active_view(app, Access_Always);
+ if(active == 0){ return; }
+ Panel_ID child = view_get_panel(app, active);
+ Panel_ID parent = panel_get_parent(app, child);
+ f32 min_px = vim_panel_min_px(app, dim);
+
+ while(parent != 0){
+  if(vim_panel_is_primary_split(app, parent) && vim_panel_split_dim(app, parent) == dim){
+   Panel_ID c_min = panel_get_child(app, parent, Side_Min);
+   Rect_f32 r_parent = vim_panel_get_rect(app, parent);
+   Rect_f32 r_min = vim_panel_get_rect(app, c_min);
+   f32 total_px = rect_dim(r_parent).v[dim];
+   if(total_px > 1.f){
+    f32 cur_min_px = rect_dim(r_min).v[dim];
+    f32 cur_ratio = cur_min_px / total_px;
+    f32 min_ratio = clamp(0.04f, min_px / total_px, 0.25f);
+    f32 new_ratio = clamp(min_ratio, (cur_min_px + delta_px) / total_px, 1.f - min_ratio);
+    if(abs_f32(new_ratio - cur_ratio) > 1e-4f){
+     panel_set_split(app, parent, PanelSplitKind_Ratio_Min, new_ratio);
+    }
+    return;
+   }
+  }
+  child = parent;
+  parent = panel_get_parent(app, parent);
+ }
+}
+
+function void
+vim_panel_move_border_step(Application_Links *app, Dimension dim, f32 sign){
+ Face_Metrics m = get_face_metrics(app, get_face_id(app, 0));
+ i32 raw_count = vim_state.number;
+ vim_consume_number();
+ f32 cell_px = (dim == Dimension_Y) ? m.line_height : m.normal_advance;
+ f32 units = (raw_count > 0) ? (f32)raw_count : ((dim == Dimension_Y) ? 1.f : 2.f);
+ vim_panel_move_border_px(app, dim, sign * units * cell_px);
 }
 
 function void
@@ -501,6 +543,10 @@ VIM_COMMAND_SIG(vim_panel_grow_height){   vim_panel_resize_step(app, Dimension_Y
 VIM_COMMAND_SIG(vim_panel_shrink_height){ vim_panel_resize_step(app, Dimension_Y, -1.f); }
 VIM_COMMAND_SIG(vim_panel_grow_width){    vim_panel_resize_step(app, Dimension_X, +1.f); }
 VIM_COMMAND_SIG(vim_panel_shrink_width){  vim_panel_resize_step(app, Dimension_X, -1.f); }
+VIM_COMMAND_SIG(vim_panel_border_left){  vim_panel_move_border_step(app, Dimension_X, -1.f); }
+VIM_COMMAND_SIG(vim_panel_border_right){ vim_panel_move_border_step(app, Dimension_X, +1.f); }
+VIM_COMMAND_SIG(vim_panel_border_up){    vim_panel_move_border_step(app, Dimension_Y, -1.f); }
+VIM_COMMAND_SIG(vim_panel_border_down){  vim_panel_move_border_step(app, Dimension_Y, +1.f); }
 VIM_COMMAND_SIG(vim_panel_max_height){    vim_panel_maximize_dim(app, Dimension_Y); }
 VIM_COMMAND_SIG(vim_panel_max_width){     vim_panel_maximize_dim(app, Dimension_X); }
 

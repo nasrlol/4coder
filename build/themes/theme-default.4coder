@@ -21,15 +21,17 @@ defcolor_vim_chord_error       = 0xFFC4A882;
 defcolor_line_numbers_back     = defcolor_back;
 defcolor_line_numbers_text     = defcolor_comment;
 
-defcolor_cursor                = {0xFF33FF33, 0xFF33FF33};
-defcolor_at_cursor             = 0xFF000000;
-defcolor_cursor_trail          = 0xFF33FF33;
-defcolor_mark                  = 0xFF33FF33;
+defcolor_cursor                = {0xFFA8E6B8, 0xFFA8E6B8};
+defcolor_at_cursor             =0xFFC4A882;
+defcolor_cursor_trail          = 0xFFA8E6B8;
+
+defcolor_mark                  = 0xFFFF333F;
 nasr_mark_color                = 0xFFFF333F;
+
 nasr_cursor_inactive           = 0x40FFFFFF;
-nasr_vim_cursor_normal         = 0xFF33FF33;
-nasr_vim_cursor_insert         = 0xFF33FF33;
-nasr_vim_cursor_visual         = 0xFFD9661F;
+nasr_vim_cursor_normal         = 0xFFA8E6B8;
+nasr_vim_cursor_insert         = 0xFFA8E6B8;
+nasr_vim_cursor_visual         = 0xFFF5C4A0;
 
 defcolor_highlight_cursor_line = 0x18C4A882;
 defcolor_highlight             = 0xFFC4A882;

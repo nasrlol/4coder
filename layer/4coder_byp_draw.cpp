@@ -849,7 +849,7 @@ byp_line_has_compile_error(Byp_Visible_Diagnostics diagnostics, i64 line){
 }
 
  function void
- draw_scope_range(Application_Links *app, View_ID view, Buffer_ID buffer, Text_Layout_ID text_layout_id, Range_i64 range, f32 x_off, f32 wid, FColor color){
+ draw_scope_range(Application_Links *app, View_ID view, Buffer_ID buffer, Text_Layout_ID text_layout_id, Range_i64 range, f32 x_off, f32 wid, FColor color, b32 braces_only){
  range.max -= 1;
  // exclude ifdef scopes
  u8 c0 = buffer_get_char(app, buffer, range.min);
@@ -860,7 +860,7 @@ byp_line_has_compile_error(Byp_Visible_Diagnostics diagnostics, i64 line){
 
  i64 line0 = get_line_number_from_pos(app, buffer, range.min);
  i64 line1 = get_line_number_from_pos(app, buffer, range.max);
- if(line0 == line1){ return; }
+ if(line0 == line1 || braces_only){ return; }
 
  Rect_f32 line_rect = vim_get_abs_block_rect(app, view, buffer, text_layout_id, range);
  line_rect.p0 -= V2f32(3.f, 4.f);
@@ -903,14 +903,18 @@ byp_line_has_compile_error(Byp_Visible_Diagnostics diagnostics, i64 line){
  Rect_f32 prev_clip = draw_set_clip(app, region);
 
  f32 wid = 2.f;
- f32 x_off = rect_width(text_layout_character_on_screen(app, text_layout_id, pos)) + 1.f;
+ // NOTE(nasr): one column, from the font -- the char at pos can be a tab-wide '\t' when
+ // virtual whitespace is off, which would unclip the outline's right edge.
+ f32 x_off = get_face_metrics(app, get_face_id(app, buffer)).normal_advance + 1.f;
  // NOTE(nasr): at top level there are no enclosing scopes and ranges[0] is unpushed scratch
+ // NOTE(nasr): the outermost range is the top-level scope (no indentation): color its braces
+ // but skip its outline. not a buffer-column check -- virtual whitespace keeps braces in column 0.
  if(ranges.count > 0){
- draw_scope_range(app, view, buffer, text_layout_id, ranges.ranges[0], x_off, wid, fcolor_id(defcolor_preproc));
+ draw_scope_range(app, view, buffer, text_layout_id, ranges.ranges[0], x_off, wid, fcolor_id(defcolor_preproc), ranges.count == 1);
  }
  for(i32 i=1; i<ranges.count; i++){
  Range_i64 range = ranges.ranges[i];
- draw_scope_range(app, view, buffer, text_layout_id, range, x_off, wid, fcolor_id(defcolor_ghost_character));
+ draw_scope_range(app, view, buffer, text_layout_id, range, x_off, wid, fcolor_id(defcolor_ghost_character), i == ranges.count - 1);
  }
  draw_set_clip(app, prev_clip);
 
@@ -1148,67 +1152,6 @@ byp_draw_compile_errors(Application_Links *app, Buffer_ID buffer, Text_Layout_ID
   draw_string(app, byp_get_annotation_face(app), message, V2f32(last.x1 + 4.f, last.y0 + 2.f), color);
  }
 }
-
- // Stock cursor and mark with the configured trail.
- function void
- nasr_draw_animated_stock_cursor(Application_Links *app, View_ID view_id, b32 is_active_view,
- Buffer_ID buffer, Text_Layout_ID text_layout_id,
- f32 roundness, f32 outline_thickness, Frame_Info frame_info){
- b32 has_highlight_range = draw_highlight_range(app, view_id, buffer, text_layout_id, roundness);
- if(has_highlight_range){ return; }
-
- i32 cursor_sub_id = default_cursor_sub_id();
- FColor cursor_color = fcolor_id(defcolor_cursor, cursor_sub_id);
- FColor mark_color   = fcolor_id(defcolor_mark);
-
- i64 cursor_pos = view_get_cursor_pos(app, view_id);
- i64 mark_pos   = view_get_mark_pos(app, view_id);
-
- Rect_f32 target_cursor = text_layout_character_on_screen(app, text_layout_id, cursor_pos);
- Rect_f32 target_mark   = text_layout_character_on_screen(app, text_layout_id, mark_pos);
- nasr_apply_cursor_height(app, buffer, &target_cursor, &target_mark);
-
- if(!is_active_view){
- draw_rectangle_outline_fcolor(app, target_mark, roundness, outline_thickness, mark_color);
- draw_rectangle_outline_fcolor(app, target_cursor, roundness, outline_thickness, cursor_color);
- return;
- }
-
- Rect_f32 view_rect = view_get_screen_rect(app, view_id);
- Rect_f32 clip = draw_set_clip(app, view_rect);
- Range_i64 visible_range = text_layout_get_visible_range(app, text_layout_id);
-
- Nasr_Cursor_Trail_Mode trails = nasr_cursor_trail_mode();
- if(trails & NasrTrail_Directional){
-  nasr_draw_cursor_trail(app, &nasr_cursor_trail, view_id, buffer, text_layout_id, cursor_pos, target_cursor,
-                         frame_info, fcolor_resolve(cursor_color));
-  if(mark_pos != cursor_pos){
-   nasr_draw_cursor_trail(app, &nasr_mark_trail, view_id, buffer, text_layout_id, mark_pos, target_mark,
-                          frame_info, fcolor_resolve(mark_color));
-  }else{ nasr_mark_trail.view = 0; }
- }
- if(trails & NasrTrail_Legacy){
-  nasr_legacy_cursor_trails(app, frame_info, view_rect, visible_range, cursor_pos, mark_pos, &target_cursor, &target_mark);
-  draw_rectangle_fcolor(app, global_last_cursor_rect, roundness, cursor_color);
- }else{
-  global_last_cursor_rect = global_cursor_rect = target_cursor;
-  global_last_mark_rect = global_mark_rect = target_mark;
- }
-
- if(range_contains_inclusive(visible_range, cursor_pos)){
- draw_rectangle_fcolor(app, target_cursor, roundness, cursor_color);
- }
- paint_text_color_pos(app, text_layout_id, cursor_pos, fcolor_id(defcolor_at_cursor));
-
- if(trails & NasrTrail_Legacy){
-  draw_rectangle_outline_fcolor(app, global_last_mark_rect, roundness, outline_thickness, mark_color);
- }
- if(range_contains_inclusive(visible_range, mark_pos)){
- draw_rectangle_outline_fcolor(app, target_mark, roundness, outline_thickness, mark_color);
- }
-
- draw_set_clip(app, clip);
- }
 
  // NOTE(nasr): insert-mode ghost text: the rest of the word that Tab (nasr_complete) would
  // insert first: a struct member after `.`/`->` (4coder_nasr_member_complete.cpp), else a word, drawn faded after the cursor. it runs its own completion iterator so it never
@@ -1451,12 +1394,7 @@ byp_draw_compile_errors(Application_Links *app, Buffer_ID buffer, Text_Layout_ID
 
  switch(fcoder_mode){
  case FCoderMode_Original:{
- b32 stock_cursor = def_get_config_b32(vars_save_string_lit("use_stock_cursor"));
- if(stock_cursor){
- nasr_draw_animated_stock_cursor(app, view_id, is_active_view, buffer, text_layout_id, cursor_roundness, mark_thickness, frame_info);
- }else{
  vim_draw_cursor(app, view_id, is_active_view, buffer, text_layout_id, cursor_roundness, mark_thickness, frame_info);
- }
  // Show region commands' mark indicators whenever the mark itself is shown.
  if(is_active_view &&
     get_line_number_from_pos(app, buffer, view_get_cursor_pos(app, view_id)) !=

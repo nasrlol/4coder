@@ -42,8 +42,8 @@ function void vim_overwrite(Table_u64_u64 *table, u64 key, u64 val){
  VimBind(MAP, vim_toggle_show_buffer_peek,         (Ctl|KeyCode_Return));
  VimBind(MAP, vim_toggle_show_buffer_peek,     (Ctl|Sft|KeyCode_Return));
 
- VimBind(MAP, vim_scoll_buffer_peek_up,        (Ctl|Sft|KeyCode_K));
- VimBind(MAP, vim_scoll_buffer_peek_down,      (Ctl|Sft|KeyCode_J));
+ VimBind(MAP, vim_scoll_buffer_peek_up,        (Ctl|Alt|KeyCode_K));
+ VimBind(MAP, vim_scoll_buffer_peek_down,      (Ctl|Alt|KeyCode_J));
 
  /// Rebinds
  VimBind(N|MAP, undo,                                   KeyCode_U);
@@ -248,6 +248,10 @@ function void vim_overwrite(Table_u64_u64 *table, u64 key, u64 val){
  VimBind(N|MAP, vim_panel_shrink_height,    SUB_W, KeyCode_Minus);
  VimBind(N|MAP, vim_panel_grow_width,       SUB_W, (Sft|KeyCode_Period));
  VimBind(N|MAP, vim_panel_shrink_width,     SUB_W, (Sft|KeyCode_Comma));
+ VimBind(N|MAP, vim_panel_border_left,      (Ctl|Sft|KeyCode_H));
+ VimBind(N|MAP, vim_panel_border_down,      (Ctl|Sft|KeyCode_J));
+ VimBind(N|MAP, vim_panel_border_up,        (Ctl|Sft|KeyCode_K));
+ VimBind(N|MAP, vim_panel_border_right,     (Ctl|Sft|KeyCode_L));
  VimBind(N|MAP, vim_panel_max_height,       SUB_W, (Sft|KeyCode_Minus));
  VimBind(N|MAP, vim_panel_max_width,        SUB_W, (Sft|KeyCode_BackwardSlash));
 

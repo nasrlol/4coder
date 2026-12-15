@@ -341,6 +341,32 @@
   animate_in_n_milliseconds(app, 0);
  }
 
+ // NOTE(nasr): a '\t' gets one layout item as wide as the whole tab. With virtual whitespace
+ // off, leading tabs are real characters the cursor can sit on, so keep the cell one column wide.
+ function void
+ nasr_clamp_tab_cell(Application_Links *app, Buffer_ID buffer, i64 pos, Rect_f32 *cell){
+ if(buffer_get_char(app, buffer, pos) != '\t'){ return; }
+ f32 advance = get_face_metrics(app, get_face_id(app, buffer)).normal_advance;
+ if(advance > 0.f && rect_width(*cell) > advance){ cell->x1 = cell->x0 + advance; }
+ }
+
+ // Pixel thickness of the cursor's lines (config cursor_thickness); 0 or unset uses mark_thickness.
+ function f32
+ nasr_cursor_thickness(Application_Links *app, f32 mark_thickness){
+ u64 thickness = def_get_config_u64(app, vars_save_string_lit("cursor_thickness"));
+ return(thickness == 0 ? mark_thickness : (f32)thickness);
+ }
+
+ // Narrow a stock cursor/mark cell to `key` percent of its width, kept at the left edge
+ // (the insertion point); 0, unset or >= 100 is the full cell.
+ function void
+ nasr_apply_width(Application_Links *app, String_Const_u8 key, Rect_f32 *cell){
+ u64 percent = def_get_config_u64(app, vars_save_string(key));
+ if(percent == 0 || percent >= 100){ return; }
+ f32 width = rect_width(*cell)*percent*0.01f;
+ cell->x1 = cell->x0 + Max(1.f, width);
+ }
+
  // Center the cursor and mark within the face's glyph area, above the line gap.
  function void
  nasr_apply_cursor_height(Application_Links *app, Buffer_ID buffer, Rect_f32 *cursor, Rect_f32 *mark){
@@ -360,95 +386,146 @@
  }
  }
 
+ // Shape of a stock cursor/mark: config cursor_style / mark_style =
+ // "filled" | "outline" | "bar" | "underline"; anything else uses the default.
+ enum Nasr_Stock_Shape{
+ NasrShape_Filled,
+ NasrShape_Outline,
+ NasrShape_Bar,
+ NasrShape_Underline,
+ };
+
+ function Nasr_Stock_Shape
+ nasr_stock_shape(Application_Links *app, char *key, Nasr_Stock_Shape fallback){
+ Scratch_Block scratch(app);
+ String_Const_u8 name = def_get_config_string(scratch, vars_save_string(SCu8(key)));
+ if(string_match(name, string_u8_litexpr("filled"))){    return NasrShape_Filled; }
+ if(string_match(name, string_u8_litexpr("outline"))){   return NasrShape_Outline; }
+ if(string_match(name, string_u8_litexpr("bar"))){       return NasrShape_Bar; }
+ if(string_match(name, string_u8_litexpr("underline"))){ return NasrShape_Underline; }
+ return fallback;
+ }
+
+ // Inactive views draw a filled shape as its outline, so the focused view stands out.
+ function void
+ nasr_draw_stock_shape(Application_Links *app, Rect_f32 rect, f32 roundness, f32 thickness,
+                       ARGB_Color color, Nasr_Stock_Shape shape, b32 is_active_view){
+ if(shape == NasrShape_Filled && !is_active_view){ shape = NasrShape_Outline; }
+ switch(shape){
+ case NasrShape_Filled:{ draw_rectangle(app, rect, roundness, color); }break;
+ case NasrShape_Outline:{ draw_rectangle_outline(app, rect, roundness, thickness, color); }break;
+ case NasrShape_Bar:{
+ rect.x1 = rect.x0 + Min(rect_width(rect), thickness);
+ draw_rectangle(app, rect, roundness, color);
+ }break;
+ case NasrShape_Underline:{
+ rect.y0 = rect.y1 - Min(rect_height(rect), thickness);
+ draw_rectangle(app, rect, roundness, color);
+ }break;
+ }
+ }
+
+ // Cursor and mark, each in its own style: use_stock_cursor / use_stock_mark pick the stock
+ // look (cursor_style / mark_style shapes, theme cursor/mark colors) over the vim look
+ // (bracket symbols, insert bar, glow, vim mode colors). Widths: cursor_width / mark_width
+ // (percent of the cell, stock style); line thickness: cursor_thickness / mark_thickness.
  function void
  draw_cursor_and_mark(Application_Links *app, View_ID view_id, b32 is_active_view,
  Buffer_ID buffer, Text_Layout_ID text_layout_id,
- f32 roundness, f32 outline_thickness, Frame_Info frame_info)
+ f32 roundness, f32 mark_thickness, Frame_Info frame_info)
  {
  Rect_f32 view_rect = view_get_screen_rect(app, view_id);
  Rect_f32 clip = draw_set_clip(app, view_rect);
+ f32 cursor_thickness = nasr_cursor_thickness(app, mark_thickness);
+ b32 stock_cursor = def_get_config_b32(vars_save_string_lit("use_stock_cursor"));
+ b32 stock_mark   = def_get_config_b32(vars_save_string_lit("use_stock_mark"));
 
  b32 has_highlight_range = draw_highlight_range(app, view_id, buffer, text_layout_id, roundness);
-
- ARGB_Color cursor_color                            =  0;
- ARGB_Color mark_color                              =  fcolor_resolve(fcolor_id(nasr_mark_color));
- ARGB_Color inactive_cursor_color                   =  fcolor_resolve(fcolor_id(nasr_cursor_inactive));
-
- if(vim_state.mode == VIM_Normal)      cursor_color =  fcolor_resolve(fcolor_id(nasr_vim_cursor_normal));
- else if(vim_state.mode == VIM_Insert) cursor_color =  fcolor_resolve(fcolor_id(nasr_vim_cursor_insert));
- else if(vim_state.mode == VIM_Visual) {
- cursor_color =  fcolor_resolve(fcolor_id(nasr_vim_cursor_visual));
- mark_color   =  cursor_color;
- }
- else                                  cursor_color =  fcolor_resolve(fcolor_id(defcolor_cursor));
-
-
- if(is_active_view == 0) {
- cursor_color = inactive_cursor_color;
- mark_color   = inactive_cursor_color;
+ if(has_highlight_range){
+ draw_set_clip(app, clip);
+ return;
  }
 
- if(!has_highlight_range)
- {
+ // vim colors
+ ARGB_Color cursor_color = 0;
+ ARGB_Color mark_color   = fcolor_resolve(fcolor_id(nasr_mark_color));
+ if(vim_state.mode == VIM_Normal)      cursor_color = fcolor_resolve(fcolor_id(nasr_vim_cursor_normal));
+ else if(vim_state.mode == VIM_Insert) cursor_color = fcolor_resolve(fcolor_id(nasr_vim_cursor_insert));
+ else if(vim_state.mode == VIM_Visual){
+ cursor_color = fcolor_resolve(fcolor_id(nasr_vim_cursor_visual));
+ mark_color   = cursor_color;
+ }
+ else                                  cursor_color = fcolor_resolve(fcolor_id(defcolor_cursor));
+ if(!is_active_view){
+ ARGB_Color inactive = fcolor_resolve(fcolor_id(nasr_cursor_inactive));
+ cursor_color = inactive;
+ mark_color   = inactive;
+ }
+ mark_color = fcolor_resolve(fcolor_change_alpha(fcolor_argb(mark_color), 0.75f));
+
+ // stock colors
+ if(stock_cursor){ cursor_color = fcolor_resolve(fcolor_id(defcolor_cursor, default_cursor_sub_id())); }
+ if(stock_mark){   mark_color   = fcolor_resolve(fcolor_id(defcolor_mark)); }
 
  i64 cursor_pos = view_get_cursor_pos(app, view_id);
- i64 mark_pos = view_get_mark_pos(app, view_id);
+ i64 mark_pos   = view_get_mark_pos(app, view_id);
+ Range_i64 visible_range = text_layout_get_visible_range(app, text_layout_id);
 
- Cursor_Type cursor_type = cursor_none;
- Cursor_Type mark_type = cursor_none;
- if(cursor_pos <= mark_pos)
- {
- cursor_type = cursor_open_range;
- mark_type = cursor_close_range;
- }
- else
- {
- cursor_type = cursor_close_range;
- mark_type = cursor_open_range;
- }
-
- if(vim_state.mode == VIM_Insert)
- {
- cursor_type = cursor_insert;
- }
+ Cursor_Type cursor_type = (cursor_pos <= mark_pos) ? cursor_open_range : cursor_close_range;
+ Cursor_Type mark_type   = (cursor_pos <= mark_pos) ? cursor_close_range : cursor_open_range;
+ if(vim_state.mode == VIM_Insert){ cursor_type = cursor_insert; }
 
  Rect_f32 target_cursor = text_layout_character_on_screen(app, text_layout_id, cursor_pos);
- Rect_f32 target_mark = text_layout_character_on_screen(app, text_layout_id, mark_pos);
-
+ Rect_f32 target_mark   = text_layout_character_on_screen(app, text_layout_id, mark_pos);
+ nasr_clamp_tab_cell(app, buffer, cursor_pos, &target_cursor);
+ nasr_clamp_tab_cell(app, buffer, mark_pos, &target_mark);
  nasr_apply_cursor_height(app, buffer, &target_cursor, &target_mark);
+ if(stock_cursor){ nasr_apply_width(app, string_u8_litexpr("cursor_width"), &target_cursor); }
+ if(stock_mark){   nasr_apply_width(app, string_u8_litexpr("mark_width"), &target_mark); }
 
+ // trails (active view only)
  Nasr_Cursor_Trail_Mode trails = nasr_cursor_trail_mode();
- Rect_f32 mark_trail = target_mark;
- {
+ Rect_f32 cursor_trail = target_cursor;
+ Rect_f32 mark_trail   = target_mark;
  if(is_active_view && (trails & NasrTrail_Directional)){
-  Rect_f32 stem = target_cursor;
-  stem.x1 = stem.x0 + Min(rect_width(stem), outline_thickness);
-  nasr_draw_cursor_trail(app, &nasr_cursor_trail, view_id, buffer, text_layout_id, cursor_pos, stem, frame_info, cursor_color, rect_width(target_cursor));
-  if(mark_pos != cursor_pos){
-   stem = target_mark;
-   stem.x1 = stem.x0 + Min(rect_width(stem), outline_thickness);
-   nasr_draw_cursor_trail(app, &nasr_mark_trail, view_id, buffer, text_layout_id, mark_pos, stem, frame_info, mark_color, rect_width(target_mark));
-  }else{ nasr_mark_trail.view = 0; }
+ // a vim symbol trails from its stem; a stock block trails whole
+ Rect_f32 stem = target_cursor;
+ if(!stock_cursor){ stem.x1 = stem.x0 + Min(rect_width(stem), cursor_thickness); }
+ nasr_draw_cursor_trail(app, &nasr_cursor_trail, view_id, buffer, text_layout_id, cursor_pos, stem, frame_info,
+                        cursor_color, stock_cursor ? 0.f : rect_width(target_cursor));
+ if(mark_pos != cursor_pos){
+ stem = target_mark;
+ if(!stock_mark){ stem.x1 = stem.x0 + Min(rect_width(stem), mark_thickness); }
+ nasr_draw_cursor_trail(app, &nasr_mark_trail, view_id, buffer, text_layout_id, mark_pos, stem, frame_info,
+                        mark_color, stock_mark ? 0.f : rect_width(target_mark));
+ }else{ nasr_mark_trail.view = 0; }
  }
- if(trails & NasrTrail_Legacy){
-  if(is_active_view){
-   nasr_legacy_cursor_trails(app, frame_info, view_rect, text_layout_get_visible_range(app, text_layout_id),
-                            cursor_pos, mark_pos, &target_cursor, &target_mark);
-   mark_trail = global_last_mark_rect;
-  }
-  Rect_f32 cursor_trail = is_active_view ? global_last_cursor_rect : target_cursor;
-  draw_cursor_symbol(app, cursor_trail, roundness, outline_thickness, cursor_color, cursor_type);
+ b32 legacy = (trails & NasrTrail_Legacy) != 0;
+ if(legacy && is_active_view){
+ nasr_legacy_cursor_trails(app, frame_info, view_rect, visible_range, cursor_pos, mark_pos, &target_cursor, &target_mark);
+ cursor_trail = global_last_cursor_rect;
+ mark_trail   = global_last_mark_rect;
  }else if(is_active_view){
-  global_last_cursor_rect = global_cursor_rect = target_cursor;
-  global_last_mark_rect = global_mark_rect = target_mark;
+ global_last_cursor_rect = global_cursor_rect = target_cursor;
+ global_last_mark_rect = global_mark_rect = target_mark;
  }
- draw_cursor_symbol(app, target_cursor, roundness, outline_thickness, cursor_color, cursor_type);
 
- for(int glow = 0; glow < 20; ++glow)
- {
+ // cursor
+ if(stock_cursor){
+ Nasr_Stock_Shape shape = nasr_stock_shape(app, "cursor_style", NasrShape_Filled);
+ if(legacy && is_active_view){ nasr_draw_stock_shape(app, cursor_trail, roundness, cursor_thickness, cursor_color, shape, true); }
+ if(!is_active_view || range_contains_inclusive(visible_range, cursor_pos)){
+ nasr_draw_stock_shape(app, target_cursor, roundness, cursor_thickness, cursor_color, shape, is_active_view);
+ }
+ if(is_active_view && shape == NasrShape_Filled){
+ paint_text_color_pos(app, text_layout_id, cursor_pos, fcolor_id(defcolor_at_cursor));
+ }
+ }else{
+ if(legacy){ draw_cursor_symbol(app, cursor_trail, roundness, cursor_thickness, cursor_color, cursor_type); }
+ draw_cursor_symbol(app, target_cursor, roundness, cursor_thickness, cursor_color, cursor_type);
+ for(int glow = 0; glow < 20; ++glow){
  f32 alpha = 0.1f - (glow*0.015f);
- if(alpha > 0)
- {
+ if(alpha <= 0){ break; }
  Rect_f32 glow_rect = target_cursor;
  glow_rect.x0 -= glow;
  glow_rect.y0 -= glow;
@@ -457,20 +534,24 @@
  draw_cursor_symbol(app, glow_rect, roundness + glow*0.7f, 2.f,
  fcolor_resolve(fcolor_change_alpha(fcolor_argb(cursor_color), alpha)), cursor_type);
  }
- else
- {
- break;
- }
  }
 
+ // mark
+ if(stock_mark){
+ Nasr_Stock_Shape shape = nasr_stock_shape(app, "mark_style", NasrShape_Outline);
+ if(legacy && is_active_view){ nasr_draw_stock_shape(app, mark_trail, roundness, mark_thickness, mark_color, shape, true); }
+ // on the cursor's cell a stock mark would only cover the cursor
+ b32 under_cursor = (mark_pos == cursor_pos && stock_cursor);
+ if(!under_cursor && (!is_active_view || range_contains_inclusive(visible_range, mark_pos))){
+ nasr_draw_stock_shape(app, target_mark, roundness, mark_thickness, mark_color, shape, is_active_view);
  }
-
- if(trails & NasrTrail_Legacy){
-  draw_cursor_symbol(app, mark_trail, roundness, outline_thickness,
-   fcolor_resolve(fcolor_change_alpha(fcolor_argb(mark_color), 0.75f)), mark_type);
+ // a filled mark hides its character the same way the cursor does
+ if(is_active_view && shape == NasrShape_Filled && mark_pos != cursor_pos){
+ paint_text_color_pos(app, text_layout_id, mark_pos, fcolor_id(defcolor_at_cursor));
  }
- draw_cursor_symbol(app, target_mark, roundness, outline_thickness,
- fcolor_resolve(fcolor_change_alpha(fcolor_argb(mark_color), 0.75f)), mark_type);
+ }else{
+ if(legacy){ draw_cursor_symbol(app, mark_trail, roundness, mark_thickness, mark_color, mark_type); }
+ draw_cursor_symbol(app, target_mark, roundness, mark_thickness, mark_color, mark_type);
  }
 
  draw_set_clip(app, clip);

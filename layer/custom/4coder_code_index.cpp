@@ -389,6 +389,18 @@ code_index_get_nest_(Code_Index_Nest_Ptr_Array *array, i64 pos){
  index_new_note(index, state, Ii64(token), CodeIndexNote_Type, parent);
  token = peek;
  }
+ // NOTE(nasr): `struct Name : public Base {`: note the name, then skip the base list to the body
+ else if (peek != 0 && peek->sub_kind == TokenCppKind_Colon){
+ index_new_note(index, state, Ii64(token), CodeIndexNote_Type, parent);
+ for (i32 i = 0; i < 64 && !state->finished; i += 1){
+ generic_parse_inc(state);
+ generic_parse_skip_soft_tokens(index, state);
+ token = token_it_read(&state->it);
+ if (token == 0 || token->kind == TokenBaseKind_ScopeOpen || token->kind == TokenBaseKind_StatementClose){
+ break;
+ }
+ }
+ }
  }
  if (token != 0 && token->kind == TokenBaseKind_ScopeOpen){
  Code_Index_Nest *nest = generic_parse_scope(index, state);

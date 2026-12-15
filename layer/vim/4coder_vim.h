@@ -71,10 +71,13 @@ function Rect_f32 vim_get_bottom_rect(Application_Links *app){
  }
 
  // NOTE(nasr): collapsed peek height; title strip plus a couple of lines of the buffer and the bottom border
- #define NASR_VIM_PEEK_COLLAPSED_LINES 2.f
+ // number of buffer lines comes from `peek_collapsed_lines` in config.4coder (0 = title strip only)
+ #define NASR_VIM_PEEK_COLLAPSED_LINES_DEFAULT 2
  function f32 nasr_vim_peek_collapsed_height(Application_Links *app){
  f32 line_height = get_face_metrics(app, get_face_id(app, 0)).line_height;
- return nasr_vim_peek_header_height(app) + NASR_VIM_PEEK_COLLAPSED_LINES*line_height + 4.f;
+ Variable_Handle var = def_get_config_var(vars_save_string_lit("peek_collapsed_lines"));
+ u64 lines = vars_is_nil(var) ? NASR_VIM_PEEK_COLLAPSED_LINES_DEFAULT : vars_u64_from_var(app, var);
+ return nasr_vim_peek_header_height(app) + (f32)lines*line_height + 4.f;
  }
 
 

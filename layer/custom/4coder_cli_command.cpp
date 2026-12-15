@@ -8,8 +8,8 @@ global Cli_Command previous_cli;
 
 function b32
 run_cli_command(Application_Links *app, Cli_Command cli){
-    View_ID view = get_active_view(app, Access_Always);
-    if (!exec_system_command(app, view, buffer_identifier(cli.output_buffer), cli.directory, cli.command,
+    // NOTE(nasr): view 0 -> output still goes to the buffer, but no view is switched to it.
+    if (!exec_system_command(app, 0, buffer_identifier(cli.output_buffer), cli.directory, cli.command,
                              CLI_OverlapWithConflict|CLI_CursorAtEnd|CLI_SendEndSignal)){
         return false;
     }

@@ -1,8 +1,29 @@
-defcolor_back                  = 0xFF000000;
-defcolor_text_default          = 0xFFC4A882;
-defcolor_back_cycle            = {0x08FFE5B1, 0x0CFFE5B1};
-defcolor_text_cycle            = {0xFFC4A882, 0xFFC4A882, 0xFFC4A882, 0xFFC4A882};
+// theme-nasr: warm tan on black.
+//
+// palette
+//   fg      C4A882  tan (default text)
+//   cream   FFE5B1  cursor / brightest accent
+//   amber   E0A458  keywords
+//   orange  E8884E  control flow
+//   gold    E6C47A  types
+//   brick   CC6B4A  macros / preprocessor
+//   olive   A9B665  strings
+//   steel   86A3BF  constants (numbers, bools, enums)
+//   sage    89B4A0  globals
+//   red     E06C4C  errors / TODO
 
+//- background
+defcolor_back                  = 0xFF000000;
+defcolor_back_cycle            = {0x08FFE5B1, 0x0CFFE5B1, 0x10FFE5B1, 0x14FFE5B1};
+
+//- text
+defcolor_text_default          = 0xFFC4A882;
+defcolor_text_cycle            = {0xFFE0A458, 0xFFA9B665, 0xFF86A3BF, 0xFF89B4A0};  // paren rainbow
+defcolor_non_text              = 0xFF8C7A62;  // operators, braces, ;
+defcolor_ghost_character       = 0xFF4A4034;  // scope lines, annotations
+defcolor_special_character     = 0xFFE8925A;  // escapes in strings
+
+//- ui chrome
 defcolor_margin                = 0xFF2C261D;
 defcolor_margin_hover          = 0xFF473D2F;
 defcolor_margin_active         = 0xFFA0896A;
@@ -12,15 +33,16 @@ defcolor_list_item_active      = {0xFF544838, 0xFF4B4132};
 
 defcolor_bar                   = 0xFF2C261D;
 defcolor_base                  = defcolor_text_default;
-defcolor_pop1                  = 0xFFE8C79A;
-defcolor_pop2                  = 0xFF8F7A5F;
+defcolor_pop1                  = 0xFFE0A458;
+defcolor_pop2                  = 0xFFCC6B4A;
 defcolor_vim_filebar_pop       = 0xFFC4A882;
 defcolor_vim_chord_text        = 0xFFE8C79A;
-defcolor_vim_chord_unresolved  = 0xFFE8C79A;
-defcolor_vim_chord_error       = 0xFFE8C79A;
+defcolor_vim_chord_unresolved  = 0xFFE0A458;
+defcolor_vim_chord_error       = 0xFFE06C4C;
 defcolor_line_numbers_back     = 0xFF0A0907;
 defcolor_line_numbers_text     = 0xFF544838;
 
+//- cursor / mark
 defcolor_cursor                = {0xFFFFE5B1, 0xFFFFE5B1};
 defcolor_at_cursor             = 0xFF000000;
 defcolor_mark                  = 0xFFFFE5B1;
@@ -28,35 +50,39 @@ nasr_mark_color                = 0xFFFFE5B1;
 nasr_cursor_inactive           = 0x40FFE5B1;
 nasr_vim_cursor_normal         = 0xFFFFE5B1;
 nasr_vim_cursor_insert         = nasr_vim_cursor_normal;
-nasr_vim_cursor_visual         = 0xFF8F7A5F;
+nasr_vim_cursor_visual         = 0xFF89B4A0;
 
-defcolor_highlight_cursor_line = 0xFF15120E;
-defcolor_highlight             = 0xFF352E23;
+//- highlights
+defcolor_highlight_cursor_line = 0xFF14110D;
+defcolor_highlight             = 0xFF3A3122;
 defcolor_at_highlight          = 0xFFFFE5B1;
-defcolor_highlight_junk        = 0xFF2C261D;
-defcolor_highlight_white       = 0xFF1F1B15;
-defcolor_paste                 = 0xFFD6B78E;
-defcolor_undo                  = 0xFFD6B78E;
+defcolor_highlight_junk        = 0xFFC04A3A;  // compile error squiggle
+defcolor_highlight_white       = 0xFF1C2117;  // jump highlight background
+defcolor_paste                 = 0xFFA9B665;
+defcolor_undo                  = 0xFF86A3BF;
 
-defcolor_comment               = 0xFF5E513F;
-defcolor_comment_pop           = {0xFFA18A6B, 0xFFE8C79A};
-defcolor_keyword               = 0xFFEBC99C;
-defcolor_preproc               = 0xFFD6B78E;
-defcolor_include               = 0xFF917C60;
-defcolor_str_constant          = 0xFF917C60;
-defcolor_char_constant         = 0xFF917C60;
-defcolor_int_constant          = 0xFFD6B78E;
-defcolor_float_constant        = 0xFFD6B78E;
-defcolor_bool_constant         = 0xFFD6B78E;
+//- comments
+defcolor_comment               = 0xFF6E6253;
+defcolor_comment_pop           = {0xFF8EA872, 0xFFE06C4C};  // NOTE, TODO/FIX/DEBUG
 
-defcolor_type                  = 0xFFEBC99C;
-defcolor_primitive             = 0xFFEBC99C;
-defcolor_struct                = 0xFFEBC99C;
-defcolor_enum                  = 0xFFEBC99C;
-defcolor_function              = 0xFFFFE5B1;
-defcolor_macro                 = 0xFFFFE5B1;
-defcolor_global                = 0xFFEBC99C;
-defcolor_control               = 0xFFEBC99C;
-defcolor_special_character     = 0xFFFFE5B1;
-defcolor_ghost_character       = 0xFF302920;
-defcolor_non_text              = 0xFF473D2F;
+//- keywords
+defcolor_keyword               = 0xFFE0A458;
+defcolor_control               = 0xFFE8884E;  // if/for/return/...
+defcolor_struct                = defcolor_keyword;  // struct/enum/union/typedef
+defcolor_preproc               = 0xFFB8694F;
+defcolor_include               = 0xFFA9B665;
+
+//- literals
+defcolor_str_constant          = 0xFFA9B665;
+defcolor_char_constant         = 0xFFB7C27A;
+defcolor_int_constant          = 0xFF86A3BF;
+defcolor_float_constant        = 0xFF86A3BF;
+defcolor_bool_constant         = 0xFF86A3BF;
+
+//- code index
+defcolor_type                  = 0xFFE6C47A;
+defcolor_primitive             = 0xFFCDB37A;
+defcolor_function              = 0xFFF2DDB0;
+defcolor_macro                 = 0xFFCC6B4A;
+defcolor_enum                  = 0xFF86A3BF;
+defcolor_global                = 0xFF89B4A0;

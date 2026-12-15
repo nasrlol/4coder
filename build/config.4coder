@@ -3,9 +3,9 @@ mode                                      = "";
 bind_by_physical_key                      = true;
 lalt_lctrl_is_altgr                       = false;
 
-default_theme_name                        = "theme-default";
+default_theme_name                        = "theme-nasr";
 default_font_name                         = "jetbrains-mono.ttf";
-default_font_size                         = 16;
+default_font_size                         = 20;
 default_font_hinting                      = true;
 default_font_aa_mode                      = "8bit";
 
@@ -16,15 +16,25 @@ scroll_duration_ms                        = 200;
 show_line_number_margins                  = false;
 left_text_margin_px                       = 0;
 pane_left_border_px                       = 0;
-pane_right_border_px                      = 2;
+pane_right_border_px                      = 0;
 
 lister_roundness                          = 10;
 lister_whole_word_backspace_when_modified = true;
+peek_collapsed_lines                      = 0;
 
-use_stock_cursor                          = false;
-cursor_height                             = 83;
+use_stock_cursor                          = true;
+use_stock_mark                            = true;
+cursor_height                             = 86;
+
+cursor_width                              = 90;
+mark_width                                = 90;
+
+cursor_style                              = "filled";
+mark_style                                = "filled";
+
 cursor_roundness                          = 0;
 mark_thickness                            = 4;
+cursor_thickness                          = 4;
 highlight_line_at_cursor                  = true;
 
 f4_disable_cursor_trails                  = false;
@@ -34,7 +44,7 @@ disable_cursor_trail_stretch              = false;
 legacy_cursor_trail_speed_percent         = 100;
 legacy_cursor_trail_stretch_percent       = 100;
 
-cursor_trail_duration_ms                  = 100;
+cursor_trail_duration_ms                  = 4;
 cursor_trail_opacity_percent              = 100;
 cursor_trail_width_percent                = 90;
 cursor_trail_length                       = 90;

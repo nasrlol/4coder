@@ -6,10 +6,14 @@
 // position-context feature, so either can be refactored on its own.
 //
 // Resolution:
-//  1. chain   walk back from the cursor over `a.b[i]->c.` collecting [a, b, c]
-//  2. root    nearest earlier declaration `Type a` / `Type *a` in this buffer, else a global
-//             from the code index
-//  3. struct  the code index type note for `Type` -> its `{...}` body, following typedefs
+//  1. chain   walk back from the cursor over `a.b[i]->c.` collecting the root `a` and fields
+//             [b, c]. the root can also be a free function call `get()->`, a cast
+//             `((Foo *)p)->` or a deref `(*p).`
+//  2. root    variable: the nearest earlier declaration `Type a` / `Type *a` in scope (blocks
+//             that already closed are skipped) whose type resolves to a struct, else a global
+//             from the code index. call: the function's return type. cast: the cast type
+//  3. struct  the code index type note for `Type` -> its `{...}` body, following typedefs,
+//             plus the fields of its base classes
 //  4. fields  identifiers that end a declarator at the struct's own level (members of
 //             anonymous struct/union are included); every chain step resolves the next
 //             field's type the same way
@@ -26,6 +30,9 @@
 #define MEMBER_COMPLETE_MAX_NEEDLE     128
 #define MEMBER_COMPLETE_SCAN_LIMIT     200000
 #define MEMBER_COMPLETE_TYPEDEF_DEPTH  4
+#define MEMBER_COMPLETE_MAX_TRIES      8   // declarations / globals / functions tried per root
+#define MEMBER_COMPLETE_MAX_BASES      4
+#define MEMBER_COMPLETE_BASE_DEPTH     3
 
 struct Member_Complete{
  b32 resolved;              // the expression before the cursor resolved to a struct
@@ -73,61 +80,177 @@ member_complete_token_matches(Application_Links *app, Buffer_ID buffer, Token *t
  return(string_match(SCu8(space, str.size), str));
 }
 
+// whitespace and comments are skipped; returns the token moved to, 0 at either end
+function Token*
+member_complete_prev(Token_Iterator_Array *it){
+ for(;;){
+  if(!token_it_dec_all(it)){ return 0; }
+  Token *token = token_it_read(it);
+  if(token == 0){ return 0; }
+  if(token->kind != TokenBaseKind_Whitespace && token->kind != TokenBaseKind_Comment){ return token; }
+ }
+}
+
+function Token*
+member_complete_next(Token_Iterator_Array *it){
+ for(;;){
+  if(!token_it_inc_all(it)){ return 0; }
+  Token *token = token_it_read(it);
+  if(token == 0){ return 0; }
+  if(token->kind != TokenBaseKind_Whitespace && token->kind != TokenBaseKind_Comment){ return token; }
+ }
+}
+
+// `it` sits on a closing token; moves it back to the matching opening token
+function b32
+member_complete_skip_group_back(Token_Iterator_Array *it, i16 open_kind, i16 close_kind){
+ Token *token = token_it_read(it);
+ for(i32 nest = 0; token != 0; token = member_complete_prev(it)){
+  if(token->sub_kind == close_kind){ nest += 1; }
+  if(token->sub_kind == open_kind){ nest -= 1; if(nest == 0){ return true; } }
+ }
+ return false;
+}
+
 //- 1. chain
 
-// walks back from the access operator before `needle_min`; fills `chain` root first
-function i32
+// what the chain starts from
+typedef i32 Member_Complete_Root_Kind;
+enum{
+ MemberCompleteRoot_Name,   // a variable:            `p->`, `(*p).`
+ MemberCompleteRoot_Call,   // a free function call:  `get_thing()->`
+ MemberCompleteRoot_Type,   // a cast:                `((Foo *)p)->`
+};
+
+struct Member_Complete_Root{
+ Member_Complete_Root_Kind kind;
+ String_Const_u8 text;      // variable, function or type name
+ i64 pos;                   // where the variable is used (Name only)
+};
+
+// `it` sits on the `)` right before an access operator: a call, a cast or a deref in parens
+function b32
+member_complete_paren_root(Application_Links *app, Arena *arena, Buffer_ID buffer, Token_Iterator_Array it,
+                           Member_Complete_Root *root){
+ i64 close_pos = token_it_read(&it)->pos;
+ if(!member_complete_skip_group_back(&it, TokenCppKind_ParenOp, TokenCppKind_ParenCl)){ return false; }
+ Token_Iterator_Array open = it;
+
+ // `name(...)`: only a free function, `a.get()` would need method return types
+ Token_Iterator_Array before = open;
+ Token *prev = member_complete_prev(&before);
+ if(member_complete_is_identifier(prev)){
+  Token_Iterator_Array before_name = before;
+  if(member_complete_is_access(member_complete_prev(&before_name))){ return false; }
+  root->kind = MemberCompleteRoot_Call;
+  root->text = push_token_lexeme(app, arena, buffer, prev);
+  root->pos = prev->pos;
+  return true;
+ }
+
+ Token_Iterator_Array in = open;
+ Token *token = member_complete_next(&in);
+ if(token == 0){ return false; }
+
+ // `((Type *)expr)` / `((struct Type *)expr)`
+ if(token->sub_kind == TokenCppKind_ParenOp){
+  token = member_complete_next(&in);
+  if(token != 0 && (token->sub_kind == TokenCppKind_Struct || token->sub_kind == TokenCppKind_Union ||
+                    token->sub_kind == TokenCppKind_Class || token->sub_kind == TokenCppKind_Const)){
+   token = member_complete_next(&in);
+  }
+  if(!member_complete_is_identifier(token)){ return false; }
+  Token *type = token;
+  token = member_complete_next(&in);
+  while(member_complete_is_declarator_noise(token)){ token = member_complete_next(&in); }
+  if(token == 0 || token->sub_kind != TokenCppKind_ParenCl){ return false; }
+  root->kind = MemberCompleteRoot_Type;
+  root->text = push_token_lexeme(app, arena, buffer, type);
+  return true;
+ }
+
+ // `(*p)`
+ if(token->sub_kind == TokenCppKind_Star){
+  token = member_complete_next(&in);
+  if(!member_complete_is_identifier(token)){ return false; }
+  Token *name = token;
+  token = member_complete_next(&in);
+  if(token == 0 || token->pos != close_pos){ return false; }
+  root->kind = MemberCompleteRoot_Name;
+  root->text = push_token_lexeme(app, arena, buffer, name);
+  root->pos = name->pos;
+  return true;
+ }
+ return false;
+}
+
+// walks back from the access operator before `needle_min`; fills `root` and the field names
+// after it (`chain`, in source order)
+function b32
 member_complete_parse_chain(Application_Links *app, Arena *arena, Buffer_ID buffer, Token_Array *tokens,
-                            i64 needle_min, String_Const_u8 *chain, i64 *root_pos){
- if(needle_min <= 0){ return 0; }
+                            i64 needle_min, Member_Complete_Root *root, String_Const_u8 *chain, i32 *chain_count){
+ if(needle_min <= 0){ return false; }
  Token_Iterator_Array it = token_iterator_pos(0, tokens, needle_min - 1);
  Token *token = token_it_read(&it);
- if(token != 0 && token->kind == TokenBaseKind_Whitespace){
-  if(!token_it_dec_non_whitespace(&it)){ return 0; }
-  token = token_it_read(&it);
+ if(token != 0 && (token->kind == TokenBaseKind_Whitespace || token->kind == TokenBaseKind_Comment)){
+  token = member_complete_prev(&it);
  }
+ if(!member_complete_is_access(token)){ return false; }
 
  String_Const_u8 reversed[MEMBER_COMPLETE_MAX_CHAIN];
  i32 count = 0;
+ b32 paren_root = false;
  while(member_complete_is_access(token)){
-  if(!token_it_dec_non_whitespace(&it)){ return 0; }
-  token = token_it_read(&it);
+  token = member_complete_prev(&it);
 
   // skip index expressions: a[i][j].
   while(token != 0 && token->sub_kind == TokenCppKind_BrackCl){
-   for(i32 nest = 0;;){
-    if(token->sub_kind == TokenCppKind_BrackCl){ nest += 1; }
-    if(token->sub_kind == TokenCppKind_BrackOp){ nest -= 1; }
-    if(nest == 0){ break; }
-    if(!token_it_dec_non_whitespace(&it)){ return 0; }
-    token = token_it_read(&it);
-    if(token == 0){ return 0; }
-   }
-   if(!token_it_dec_non_whitespace(&it)){ return 0; }
-   token = token_it_read(&it);
+   if(!member_complete_skip_group_back(&it, TokenCppKind_BrackOp, TokenCppKind_BrackCl)){ return false; }
+   token = member_complete_prev(&it);
+  }
+  if(token == 0){ return false; }
+
+  if(token->sub_kind == TokenCppKind_ParenCl){
+   if(!member_complete_paren_root(app, arena, buffer, it, root)){ return false; }
+   paren_root = true;
+   break;
   }
 
-  // calls, casts and `this->` aren't resolvable here
-  if(!member_complete_is_identifier(token) || count == MEMBER_COMPLETE_MAX_CHAIN){ return 0; }
+  // `this->` isn't resolvable here
+  if(!member_complete_is_identifier(token) || count == MEMBER_COMPLETE_MAX_CHAIN){ return false; }
   reversed[count++] = push_token_lexeme(app, arena, buffer, token);
-  *root_pos = token->pos;
-
-  if(!token_it_dec_non_whitespace(&it)){ break; }
-  token = token_it_read(&it);
+  root->pos = token->pos;
+  token = member_complete_prev(&it);
  }
 
+ if(!paren_root){
+  // the last name walked is the variable the chain starts from
+  if(count == 0){ return false; }
+  count -= 1;
+  root->kind = MemberCompleteRoot_Name;
+  root->text = reversed[count];
+ }
  for(i32 i = 0; i < count; i += 1){ chain[i] = reversed[count - 1 - i]; }
- return(count);
+ *chain_count = count;
+ return true;
 }
 
 //- 2. root declaration
+
+// `it` sits on a name token; returns the type right before it: `Type name`, `Type const *name`
+function String_Const_u8
+member_complete_type_before(Application_Links *app, Arena *arena, Buffer_ID buffer, Token_Iterator_Array it){
+ Token *token = member_complete_prev(&it);
+ while(member_complete_is_declarator_noise(token)){ token = member_complete_prev(&it); }
+ if(!member_complete_is_identifier(token)){ return {}; }
+ return(push_token_lexeme(app, arena, buffer, token));
+}
 
 // `it` sits on a name token; returns the declared type if this is a declaration of that name
 function String_Const_u8
 member_complete_declared_type(Application_Links *app, Arena *arena, Buffer_ID buffer, Token_Iterator_Array it){
  Token_Iterator_Array after = it;
- if(!token_it_inc_non_whitespace(&after)){ return {}; }
- Token *next = token_it_read(&after);
+ Token *next = member_complete_next(&after);
  if(next == 0){ return {}; }
  switch(next->sub_kind){
   case TokenCppKind_Semicolon: case TokenCppKind_Eq:      case TokenCppKind_Comma:
@@ -135,57 +258,103 @@ member_complete_declared_type(Application_Links *app, Arena *arena, Buffer_ID bu
   case TokenCppKind_BraceOp: break;
   default: return {};
  }
-
- if(!token_it_dec_non_whitespace(&it)){ return {}; }
- Token *token = token_it_read(&it);
- while(member_complete_is_declarator_noise(token)){
-  if(!token_it_dec_non_whitespace(&it)){ return {}; }
-  token = token_it_read(&it);
- }
- if(!member_complete_is_identifier(token)){ return {}; }
- return(push_token_lexeme(app, arena, buffer, token));
+ return(member_complete_type_before(app, arena, buffer, it));
 }
 
-function String_Const_u8
-member_complete_find_root_type(Application_Links *app, Arena *arena, Buffer_ID buffer, Token_Array *tokens,
-                               String_Const_u8 name, i64 root_pos){
- // nearest earlier declaration in this buffer (locals, parameters, file scope)
- Token_Iterator_Array it = token_iterator_pos(0, tokens, root_pos);
- for(i32 i = 0; i < MEMBER_COMPLETE_SCAN_LIMIT && token_it_dec_non_whitespace(&it); i += 1){
-  Token *token = token_it_read(&it);
-  if(member_complete_is_identifier(token) && member_complete_token_matches(app, buffer, token, name)){
-   String_Const_u8 type = member_complete_declared_type(app, arena, buffer, it);
-   if(type.size > 0){ return(type); }
-  }
- }
+function b32 member_complete_resolve_struct(Application_Links *app, Arena *arena, String_Const_u8 type, Member_Complete_Struct *out, i32 base_depth = 0);
 
- // globals declared in other buffers, or later in this one
- Buffer_ID found_buffer = 0;
- i64 found_pos = 0;
+// code index notes of `kind` named `name` across all buffers, at most `max`
+struct Member_Complete_Note_Ref{ Buffer_ID buffer; Range_i64 pos; };
+
+function i32
+member_complete_find_notes(Application_Links *app, Code_Index_Note_Kind kind, String_Const_u8 name,
+                           Member_Complete_Note_Ref *out, i32 max){
+ i32 count = 0;
  code_index_lock();
- for(Buffer_ID b = get_buffer_next(app, 0, Access_Always); b != 0 && found_buffer == 0;
+ for(Buffer_ID b = get_buffer_next(app, 0, Access_Always); b != 0 && count < max;
      b = get_buffer_next(app, b, Access_Always)){
   Code_Index_File *file = code_index_get_file(b);
   if(file == 0){ continue; }
-  for(i32 i = 0; i < file->note_array.count; i += 1){
+  for(i32 i = 0; i < file->note_array.count && count < max; i += 1){
    Code_Index_Note *note = file->note_array.ptrs[i];
-   if(note->note_kind == CodeIndexNote_Global && string_match(note->text, name)){
-    found_buffer = b;
-    found_pos = note->pos.min;
-    break;
+   if(note->note_kind == kind && string_match(note->text, name)){
+    out[count++] = {b, note->pos};
    }
   }
  }
  code_index_unlock();
+ return(count);
+}
 
- if(found_buffer != 0){
-  Token_Array global_tokens = get_token_array_from_buffer(app, found_buffer);
-  if(global_tokens.tokens != 0){
-   Token_Iterator_Array git = token_iterator_pos(0, &global_tokens, found_pos);
-   return(member_complete_declared_type(app, arena, found_buffer, git));
+// tries the type in front of each note (a global's declared type, a function's return type)
+function b32
+member_complete_resolve_notes(Application_Links *app, Arena *arena, Code_Index_Note_Kind kind, String_Const_u8 name,
+                              Member_Complete_Struct *out){
+ Member_Complete_Note_Ref notes[MEMBER_COMPLETE_MAX_TRIES];
+ i32 count = member_complete_find_notes(app, kind, name, notes, ArrayCount(notes));
+ for(i32 i = 0; i < count; i += 1){
+  Token_Array tokens = get_token_array_from_buffer(app, notes[i].buffer);
+  if(tokens.tokens == 0){ continue; }
+  Token_Iterator_Array it = token_iterator_pos(0, &tokens, notes[i].pos.min);
+  String_Const_u8 type = (kind == CodeIndexNote_Global ?
+                          member_complete_declared_type(app, arena, notes[i].buffer, it) :
+                          member_complete_type_before(app, arena, notes[i].buffer, it));
+  if(type.size > 0 && member_complete_resolve_struct(app, arena, type, out)){ return true; }
+ }
+ return false;
+}
+
+// a variable: the nearest earlier declaration in scope whose type resolves to a struct, else a global
+function b32
+member_complete_resolve_name(Application_Links *app, Arena *arena, Buffer_ID buffer, Token_Array *tokens,
+                             String_Const_u8 name, i64 use_pos, Member_Complete_Struct *out){
+ // NOTE(nasr): blocks that closed before the use are out of scope, and so is the `(...)` right
+ // in front of one (an earlier function's parameters, a finished `for(...)`). the block the use
+ // sits in is just walked out of, so its own `(...)` header (this function's parameters) counts.
+ Token_Iterator_Array it = token_iterator_pos(0, tokens, use_pos);
+ i32 depth = 0;
+ i32 tries = 0;
+ for(i32 i = 0; i < MEMBER_COMPLETE_SCAN_LIMIT && tries < MEMBER_COMPLETE_MAX_TRIES; i += 1){
+  Token *token = member_complete_prev(&it);
+  if(token == 0){ break; }
+  if(token->sub_kind == TokenCppKind_BraceCl){ depth += 1; continue; }
+  if(token->sub_kind == TokenCppKind_BraceOp){
+   if(depth > 0){
+    depth -= 1;
+    if(depth == 0){
+     Token_Iterator_Array header = it;
+     Token *prev = member_complete_prev(&header);
+     if(prev != 0 && prev->sub_kind == TokenCppKind_ParenCl &&
+        member_complete_skip_group_back(&header, TokenCppKind_ParenOp, TokenCppKind_ParenCl)){
+      it = header;
+     }
+    }
+   }
+   continue;
+  }
+  if(depth > 0){ continue; }
+  if(member_complete_is_identifier(token) && member_complete_token_matches(app, buffer, token, name)){
+   String_Const_u8 type = member_complete_declared_type(app, arena, buffer, it);
+   if(type.size > 0){
+    tries += 1;
+    if(member_complete_resolve_struct(app, arena, type, out)){ return true; }
+   }
   }
  }
- return {};
+
+ // globals declared in other buffers, or later in this one
+ return(member_complete_resolve_notes(app, arena, CodeIndexNote_Global, name, out));
+}
+
+function b32
+member_complete_resolve_root(Application_Links *app, Arena *arena, Buffer_ID buffer, Token_Array *tokens,
+                             Member_Complete_Root root, Member_Complete_Struct *out){
+ switch(root.kind){
+  case MemberCompleteRoot_Name: return(member_complete_resolve_name(app, arena, buffer, tokens, root.text, root.pos, out));
+  case MemberCompleteRoot_Call: return(member_complete_resolve_notes(app, arena, CodeIndexNote_Function, root.text, out));
+  case MemberCompleteRoot_Type: return(member_complete_resolve_struct(app, arena, root.text, out));
+ }
+ return false;
 }
 
 //- 3. struct lookup
@@ -194,6 +363,8 @@ struct Member_Complete_Body{
  Buffer_ID buffer;
  Range_i64 range;            // from `{` through `}`
  String_Const_u8 alias;      // set instead of range for `typedef X Name;`
+ String_Const_u8 bases[MEMBER_COMPLETE_MAX_BASES];   // `struct Name : public A, B<T> {`
+ i32 base_count;
 };
 
 // classifies the type note at `name`: a body after it, a body before it, or a typedef alias
@@ -202,11 +373,25 @@ member_complete_body_at_note(Application_Links *app, Arena *arena, Buffer_ID buf
  Member_Complete_Body result = {};
  Token_Iterator_Array start = token_iterator_pos(0, tokens, name.min);
 
- // `struct Name {` or `struct Name : Base {`
+ // `struct Name {` or `struct Name : public Base, Other<T> {`
+ // each base is the last identifier of its comma separated entry outside `<...>`
  Token_Iterator_Array it = start;
+ String_Const_u8 base = {};
+ i32 angle = 0;
  for(i32 i = 0; i < 64 && token_it_inc_non_whitespace(&it); i += 1){
   Token *token = token_it_read(&it);
   if(token == 0 || token->sub_kind == TokenCppKind_Semicolon || token->sub_kind == TokenCppKind_ParenOp){ break; }
+  if(i > 0){
+   if(token->sub_kind == TokenCppKind_Less){ angle += 1; }
+   if(token->sub_kind == TokenCppKind_Grtr && angle > 0){ angle -= 1; }
+   if(angle == 0){
+    if(member_complete_is_identifier(token)){ base = push_token_lexeme(app, arena, buffer, token); }
+    if((token->sub_kind == TokenCppKind_Comma || token->sub_kind == TokenCppKind_BraceOp) && base.size > 0){
+     if(result.base_count < MEMBER_COMPLETE_MAX_BASES){ result.bases[result.base_count++] = base; }
+     base = {};
+    }
+   }
+  }
   if(token->sub_kind == TokenCppKind_BraceOp){
    i64 open = token->pos;
    for(i32 nest = 0;;){
@@ -261,33 +446,30 @@ member_complete_body_at_note(Application_Links *app, Arena *arena, Buffer_ID buf
 function Member_Complete_Struct member_complete_struct_fields(Application_Links *app, Arena *arena, Buffer_ID buffer, Range_i64 body);
 
 function b32
-member_complete_resolve_struct(Application_Links *app, Arena *arena, String_Const_u8 type, Member_Complete_Struct *out){
+member_complete_resolve_struct(Application_Links *app, Arena *arena, String_Const_u8 type, Member_Complete_Struct *out, i32 base_depth){
  for(i32 depth = 0; depth < MEMBER_COMPLETE_TYPEDEF_DEPTH && type.size > 0; depth += 1){
   // collect candidate notes under the lock, inspect tokens after
-  struct Candidate{ Buffer_ID buffer; Range_i64 name; };
-  Candidate candidates[16];
-  i32 candidate_count = 0;
-  code_index_lock();
-  for(Buffer_ID b = get_buffer_next(app, 0, Access_Always); b != 0 && candidate_count < ArrayCount(candidates);
-      b = get_buffer_next(app, b, Access_Always)){
-   Code_Index_File *file = code_index_get_file(b);
-   if(file == 0){ continue; }
-   for(i32 i = 0; i < file->note_array.count && candidate_count < ArrayCount(candidates); i += 1){
-    Code_Index_Note *note = file->note_array.ptrs[i];
-    if(note->note_kind == CodeIndexNote_Type && string_match(note->text, type)){
-     candidates[candidate_count++] = {b, note->pos};
-    }
-   }
-  }
-  code_index_unlock();
+  Member_Complete_Note_Ref candidates[16];
+  i32 candidate_count = member_complete_find_notes(app, CodeIndexNote_Type, type, candidates, ArrayCount(candidates));
 
   String_Const_u8 alias = {};
   for(i32 i = 0; i < candidate_count; i += 1){
    Token_Array tokens = get_token_array_from_buffer(app, candidates[i].buffer);
    if(tokens.tokens == 0){ continue; }
-   Member_Complete_Body body = member_complete_body_at_note(app, arena, candidates[i].buffer, &tokens, candidates[i].name);
+   Member_Complete_Body body = member_complete_body_at_note(app, arena, candidates[i].buffer, &tokens, candidates[i].pos);
    if(body.buffer != 0){
     *out = member_complete_struct_fields(app, arena, body.buffer, body.range);
+    // own fields first, then the base classes' (struct_fields leaves room up to MAX_FIELDS)
+    if(base_depth < MEMBER_COMPLETE_BASE_DEPTH){
+     for(i32 k = 0; k < body.base_count; k += 1){
+      if(string_match(body.bases[k], type)){ continue; }
+      Member_Complete_Struct base = {};
+      if(!member_complete_resolve_struct(app, arena, body.bases[k], &base, base_depth + 1)){ continue; }
+      for(i32 f = 0; f < base.count && out->count < MEMBER_COMPLETE_MAX_FIELDS; f += 1){
+       out->fields[out->count++] = base.fields[f];
+      }
+     }
+    }
     return(true);
    }
    if(alias.size == 0 && body.alias.size > 0 && !string_match(body.alias, type)){ alias = body.alias; }
@@ -406,15 +588,14 @@ member_complete_query(Application_Links *app, Arena *arena, Buffer_ID buffer, i6
  }
 
  Scratch_Block scratch(app, arena);
+ Member_Complete_Root root = {};
  String_Const_u8 chain[MEMBER_COMPLETE_MAX_CHAIN];
- i64 root_pos = 0;
- i32 chain_count = member_complete_parse_chain(app, scratch, buffer, &tokens, needle.min, chain, &root_pos);
- if(chain_count == 0){ return(result); }
+ i32 chain_count = 0;
+ if(!member_complete_parse_chain(app, scratch, buffer, &tokens, needle.min, &root, chain, &chain_count)){ return(result); }
 
- String_Const_u8 type = member_complete_find_root_type(app, scratch, buffer, &tokens, chain[0], root_pos);
  Member_Complete_Struct s = {};
- if(!member_complete_resolve_struct(app, scratch, type, &s)){ return(result); }
- for(i32 k = 1; k < chain_count; k += 1){
+ if(!member_complete_resolve_root(app, scratch, buffer, &tokens, root, &s)){ return(result); }
+ for(i32 k = 0; k < chain_count; k += 1){
   String_Const_u8 field_type = {};
   for(i32 i = 0; i < s.count; i += 1){
    if(string_match(s.fields[i].name, chain[k])){ field_type = s.fields[i].type; break; }
